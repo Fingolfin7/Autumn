@@ -1341,6 +1341,7 @@ class APIClient:
         context = resource.get("context") or {}
         tags = resource.get("tags") or []
         return {
+            **{key: resource[key] for key in ("due_date", "estimate_minutes", "metric", "metric_summary") if key in resource},
             "id": resource.get("id"),
             "name": resource.get("name"),
             "description": resource.get("description") or "",
@@ -1366,6 +1367,7 @@ class APIClient:
         total_minutes = float(resource.get("total_minutes") or 0)
         session_count = int(resource.get("session_count") or 0)
         return {
+            **({"completed_at": resource["completed_at"]} if "completed_at" in resource else {}),
             "id": resource.get("id"),
             "name": resource.get("name"),
             "description": resource.get("description") or "",
@@ -1550,6 +1552,9 @@ class APIClient:
         description: Optional[str] = None,
         context: Optional[str] = None,
         tags: Optional[List[str]] = None,
+        due_date: Any = _UNSET,
+        estimate_minutes: Any = _UNSET,
+        metric: Any = _UNSET,
     ) -> Dict:
         """Create a new project."""
         context_id, tag_ids = self._metadata_ids(context=context, tags=tags)
@@ -1560,6 +1565,9 @@ class APIClient:
             data["context_id"] = context_id
         if tag_ids is not None:
             data["tag_ids"] = tag_ids
+        for key, value in (("due_date", due_date), ("estimate_minutes", estimate_minutes), ("metric", metric)):
+            if value is not _UNSET:
+                data[key] = value
         resource = self._request("POST", "/api/v2/projects/", json=data)
         return self._project_v2_to_legacy(resource)
 
@@ -1572,6 +1580,9 @@ class APIClient:
         context: Any = _UNSET,
         tags: Any = _UNSET,
         start_date: Any = _UNSET,
+        due_date: Any = _UNSET,
+        estimate_minutes: Any = _UNSET,
+        metric: Any = _UNSET,
     ) -> Dict:
         """Update project fields through v2 and return the legacy wrapper."""
         project_id = self._resolve_project_id(project)
@@ -1591,10 +1602,35 @@ class APIClient:
             data["tag_ids"] = tag_ids
         if start_date is not _UNSET:
             data["start_date"] = start_date
+        for key, value in (("due_date", due_date), ("estimate_minutes", estimate_minutes), ("metric", metric)):
+            if value is not _UNSET:
+                data[key] = value
         resource = self._request(
             "PATCH", f"/api/v2/projects/{project_id}", json=data
         )
         return {"ok": True, "project": self._project_v2_to_legacy(resource)}
+
+    def list_readings(self, project: str) -> Dict:
+        project_id = self._resolve_project_id(project)
+        return self._request("GET", f"/api/v2/projects/{project_id}/readings/")
+
+    def create_reading(self, project: str, value: float, note: Optional[str] = None, recorded_at: Optional[str] = None) -> Dict:
+        project_id = self._resolve_project_id(project)
+        data = {"value": value}
+        if note is not None:
+            data["note"] = note
+        if recorded_at is not None:
+            data["recorded_at"] = recorded_at
+        return self._request("POST", f"/api/v2/projects/{project_id}/readings/", json=data)
+
+    def delete_reading(self, project: str, reading_id: int) -> None:
+        project_id = self._resolve_project_id(project)
+        self._request("DELETE", f"/api/v2/projects/{project_id}/readings/{reading_id}/", retry_safe=True)
+
+    def set_subproject_completed(self, project: str, subproject: str, completed_at: Optional[str]) -> Dict:
+        project_id = self._resolve_project_id(project)
+        subproject_id = self._resolve_subproject_ids(project, project_id, [subproject])[0]
+        return self._request("PATCH", f"/api/v2/subprojects/{subproject_id}", json={"completed_at": completed_at})
 
     def list_subprojects(self, project: str, compact: bool = True) -> Dict:
         """List v2 project-detail subprojects in the legacy list shape."""

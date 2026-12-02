@@ -1,6 +1,8 @@
 """Project commands for Autumn CLI."""
 
 import click
+from datetime import date, datetime, timezone
+from ..utils.duration_parse import parse_duration_to_seconds
 from typing import Optional
 from ..api_client import APIClient, APIError
 from ..utils.formatters import projects_tables, subprojects_table
@@ -29,6 +31,60 @@ def _split_tags(values) -> list[str]:
     for value in values or ():
         tags.extend(tag.strip() for tag in str(value).split(",") if tag.strip())
     return tags
+
+
+def plan_options(func):
+    options = [
+        click.option("--due", help="Due date (YYYY-MM-DD)"),
+        click.option("--clear-due", is_flag=True, help="Clear the due date"),
+        click.option("--budget", help="Time budget (hours by default, or 40h/90m)"),
+        click.option("--clear-budget", is_flag=True, help="Clear the time budget"),
+        click.option("--metric", help="Metric name"),
+        click.option("--unit", help="Metric unit"),
+        click.option("--kind", type=click.Choice(["total", "latest"]), help="Metric aggregation"),
+        click.option("--start", type=float, help="Metric starting value"),
+        click.option("--target", type=float, help="Metric target value"),
+        click.option("--clear-metric", is_flag=True, help="Remove the metric"),
+    ]
+    for option in reversed(options):
+        func = option(func)
+    return func
+
+
+def plan_values(due, clear_due, budget, clear_budget, metric, unit, kind, start, target, clear_metric):
+    if due and clear_due or budget and clear_budget or clear_metric and any(x is not None for x in (metric, unit, kind, start, target)):
+        raise click.UsageError("A value and its clear option cannot be combined.")
+    result = {}
+    if due:
+        try:
+            result["due_date"] = date.fromisoformat(due).isoformat()
+        except ValueError:
+            raise click.BadParameter("Use YYYY-MM-DD.", param_hint="--due")
+    elif clear_due:
+        result["due_date"] = None
+    if budget:
+        try:
+            seconds = parse_duration_to_seconds(budget if not budget.isdigit() else budget + "h")
+            if seconds % 60:
+                raise ValueError("Budget must be a whole number of minutes")
+            result["estimate_minutes"] = seconds // 60
+        except ValueError as exc:
+            raise click.BadParameter(str(exc), param_hint="--budget")
+    elif clear_budget:
+        result["estimate_minutes"] = None
+    if clear_metric:
+        result["metric"] = None
+    elif any(x is not None for x in (metric, unit, kind, start, target)):
+        if not metric or unit is None or not kind:
+            raise click.UsageError("A metric replacement needs --metric, --unit and --kind; include --start and --target if desired.")
+        result["metric"] = {"name": metric, "unit": unit, "kind": kind, "start_value": start, "target_value": target}
+    return result
+
+
+def _duration(minutes):
+    minutes = int(minutes)
+    hours, remainder = divmod(minutes, 60)
+    return (f"{hours}h" if hours else "") + (f" {remainder}m" if hours and remainder else f"{remainder}m" if not hours else "")
 
 
 @click.command()
@@ -277,7 +333,8 @@ def subprojects(project: Optional[str], desc: bool, search: Optional[str]):
     help="Tag for a new project (repeatable or comma-separated)",
 )
 @click.option("--pick", is_flag=True, help="Interactively pick parent project for subproject")
-def new_project(project: str, subproject: Optional[str], description: Optional[str], context: Optional[str], tags: tuple, pick: bool):
+@plan_options
+def new_project(project: str, subproject: Optional[str], description: Optional[str], context: Optional[str], tags: tuple, pick: bool, **plan):
     """Create a new project or subproject.
 
     \b
@@ -286,6 +343,9 @@ def new_project(project: str, subproject: Optional[str], description: Optional[s
       autumn new "My Project" -s "Subproject Name"
     """
     try:
+        values = plan_values(**plan)
+        if (subproject or pick) and values:
+            raise click.UsageError("Planning options apply to projects, not subprojects.")
         client = APIClient()
 
         if subproject or pick:
@@ -319,7 +379,7 @@ def new_project(project: str, subproject: Optional[str], description: Optional[s
         else:
             # Creating a project
             tag_list = _split_tags(tags) or None
-            result = client.create_project(project, description, context=context, tags=tag_list)
+            result = client.create_project(project, description, context=context, tags=tag_list, **values)
 
             console.print(f"[autumn.ok]Project created:[/] [autumn.project]{project}[/]")
             if description:
@@ -727,6 +787,22 @@ def _show_project_details(name: Optional[str], pick: bool) -> None:
             console.print(f"[autumn.label]Description:[/] {description}")
 
         console.print(f"[autumn.label]Total time:[/] [autumn.duration]{total_str}[/] ({total_minutes:.1f} minutes)")
+        if result.get("due_date"):
+            due = date.fromisoformat(result["due_date"])
+            days = (due - date.today()).days
+            relative = f"in {days} days" if days > 0 else f"{-days} days late" if days < 0 else "today"
+            console.print(f"[autumn.label]Due:[/] {due} ({relative})")
+        if result.get("estimate_minutes") is not None:
+            console.print(f"[autumn.label]Budget:[/] {_duration(total_minutes)} of {_duration(result['estimate_minutes'])}")
+        metric = result.get("metric")
+        if metric:
+            current = (result.get("metric_summary") or {}).get("current")
+            unit = metric.get("unit") or ""
+            value = f"{current:g} {unit}" if current is not None else "no readings"
+            target = metric.get("target_value")
+            if target is not None:
+                value += f" → target {target:g} {unit}"
+            console.print(f"[autumn.label]{metric['name']}:[/] {value}")
         console.print(f"[autumn.label]Sessions:[/] {session_count}")
         console.print(f"[autumn.label]Avg session:[/] {avg_str}")
 
@@ -741,7 +817,7 @@ def _show_project_details(name: Optional[str], pick: bool) -> None:
             console.print(f"[autumn.label]Created:[/] [autumn.time]{created}[/]")
 
         if subprojects_list:
-            sub_names = [s.get("name") if isinstance(s, dict) else s for s in subprojects_list]
+            sub_names = [(s.get("name", "") + (" (done)" if s.get("completed_at") else "")) if isinstance(s, dict) else s for s in subprojects_list]
             console.print(f"[autumn.label]Subprojects:[/] {len(sub_names)}")
             for sub in sub_names[:10]:  # Show first 10
                 console.print(f"  [autumn.subproject]{sub}[/]")
@@ -782,6 +858,7 @@ def _grouped_project_items(result: dict) -> list[dict]:
 @click.option("--tags", "tags", help="Comma-separated complete replacement tag list")
 @click.option("--add-tag", "-t", "add_tags", multiple=True, help="Add a tag (repeatable)")
 @click.option("--remove-tag", "-T", "remove_tags", multiple=True, help="Remove a tag (repeatable)")
+@plan_options
 def project_edit(
     name: str,
     description: Optional[str],
@@ -790,14 +867,17 @@ def project_edit(
     tags: Optional[str],
     add_tags: tuple,
     remove_tags: tuple,
+    **plan,
 ) -> None:
     """Edit a project's description, context, or tags."""
     if tags is not None and (add_tags or remove_tags):
         raise click.UsageError("--tags cannot be combined with --add-tag or --remove-tag.")
     if context is not None and clear_context:
         raise click.UsageError("--context cannot be combined with --clear-context.")
+    values = plan_values(**plan)
     if (
-        description is None
+        not values
+        and description is None
         and context is None
         and not clear_context
         and tags is None
@@ -820,7 +900,7 @@ def project_edit(
             (item for item in known_projects if item.get("name") == project_name), {}
         )
 
-        update: dict = {}
+        update: dict = dict(values)
         if description is not None:
             update["description"] = description
         if context is not None:
@@ -860,6 +940,75 @@ def project_edit(
     except APIError as exc:
         console.print(f"[autumn.err]Error:[/] {exc}")
         raise click.Abort()
+
+
+@project_details.group("readings")
+def project_readings():
+    """Record and manage project metric readings."""
+
+
+@project_readings.command("add")
+@click.argument("project")
+@click.argument("value", type=float)
+@click.option("--note", "-n")
+def reading_add(project, value, note):
+    """Record a metric value."""
+    try:
+        client = APIClient()
+        project = resolve_project_name(client, project)
+        client.create_reading(project, value, note)
+        console.print(f"[autumn.ok]Reading recorded:[/] {value:g}")
+    except APIError as exc:
+        raise click.ClickException(str(exc))
+
+
+@project_readings.command("list")
+@click.argument("project")
+def reading_list(project):
+    """List recent metric readings."""
+    try:
+        client = APIClient()
+        project = resolve_project_name(client, project)
+        readings = client.list_readings(project).get("readings", [])
+        if not readings:
+            console.print("[dim]No readings.[/]")
+        for reading in readings:
+            console.print(f"#{reading['id']}  {reading['recorded_at']}  {reading['value']}  {reading.get('note') or ''}")
+    except APIError as exc:
+        raise click.ClickException(str(exc))
+
+
+@project_readings.command("delete")
+@click.argument("project")
+@click.argument("reading_id", type=int)
+@click.option("--yes", "-y", is_flag=True, help="Skip confirmation")
+def reading_delete(project, reading_id, yes):
+    """Delete a reading by ID."""
+    if not yes and not click.confirm(f"Delete reading #{reading_id}?", default=False):
+        return
+    try:
+        client = APIClient()
+        project = resolve_project_name(client, project)
+        client.delete_reading(project, reading_id)
+        console.print(f"[autumn.ok]Deleted reading:[/] #{reading_id}")
+    except APIError as exc:
+        raise click.ClickException(str(exc))
+
+
+@project_details.command("sub-done")
+@click.argument("project")
+@click.argument("subproject")
+@click.option("--reopen", is_flag=True, help="Reopen the subproject")
+def sub_done(project, subproject, reopen):
+    """Mark a subproject done, or reopen it."""
+    try:
+        client = APIClient()
+        project = resolve_project_name(client, project)
+        completed_at = None if reopen else datetime.now(timezone.utc).isoformat()
+        client.set_subproject_completed(project, subproject, completed_at)
+        console.print(f"[autumn.ok]Subproject {'reopened' if reopen else 'completed'}:[/] [autumn.subproject]{subproject}[/]")
+    except APIError as exc:
+        raise click.ClickException(str(exc))
 
 
 @click.command()

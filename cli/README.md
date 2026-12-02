@@ -249,6 +249,28 @@ names and note text are current, and past completion status is unknown, so
 historical views omit completion keepsakes. Future dates are rejected. In a
 current view, even a mistakenly saved future session cannot grow beyond now.
 
+## Project plans and readings
+
+Create a project with a due date, time budget and metric, or edit the plan later:
+
+```console
+autumn new Gym --due 2026-12-31 --budget 40h --metric Weight --unit kg --kind latest --start 59 --target 67
+autumn project edit Gym --budget 90m --clear-due
+autumn project edit Gym --clear-budget --clear-metric
+```
+
+A bare budget is in hours. Metric edits replace the whole metric, so provide
+`--metric`, `--unit` and `--kind` together, with `--start` and `--target` as
+needed. Record and manage readings, or mark a subproject done and reopen it:
+
+```console
+autumn project readings add Gym 63.4 --note Morning
+autumn project readings list Gym
+autumn project readings delete Gym 123
+autumn project sub-done Gym Warmup
+autumn project sub-done Gym Warmup --reopen
+```
+
 ## Subproject splits
 
 `stop`, `track`, and `edit` accept an integer-percent split. Percentages are
