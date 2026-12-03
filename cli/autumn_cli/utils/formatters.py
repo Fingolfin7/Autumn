@@ -533,6 +533,8 @@ def subprojects_table(
         else:
             # Full DRF serializer format
             name = sub.get("name") or sub.get("p") or ""
+            if sub.get("completed_at"):
+                name += " (done)"
             desc = sub.get("description") or ""
             # API returns total_minutes now, fallback to total_time for backwards compat
             total_time = sub.get("total_minutes") or sub.get("total_time") or sub.get("dur") or 0
