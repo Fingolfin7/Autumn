@@ -409,3 +409,11 @@ def subproject_tally_rows(entries: List[Dict]) -> List[Dict]:
     if residual:
         rows.append({"name": "no subproject", "total_minutes": residual})
     return rows
+
+
+def format_session_reading(reading: dict) -> str:
+    """'Weight: 64.5 kg' for the reading logged with a session."""
+    unit = reading.get("unit") or ""
+    value = f"{reading.get('value'):g}"
+    spaced = f"{value}{unit}" if unit[:1] in ("%", "°") else f"{value} {unit}".strip()
+    return f"[autumn.label]{reading.get('name') or 'Reading'}:[/] {spaced}"

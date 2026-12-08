@@ -127,7 +127,7 @@ autumn
 | **Timers** | `autumn start [project]` | Start a timer (with optional server-side auto-stop) | `-s`, `-n`, `--for`, `--remind-in`, `--pick` |
 | | `autumn here <project>` | Link this Git checkout to a project | |
 | | `autumn status [project]` | Show active timers and auto-stop timing | `-p`, `-i` |
-| | `autumn stop [project]` | Stop timer | `-p`, `-i`, `-n`, `--split` |
+| | `autumn stop [project]` | Stop timer | `-p`, `-i`, `-n`, `--split`, `-r` |
 | | `autumn note <text...>` (`n`) | Add to a running timer's note | `-p`, `-i`, `--replace` |
 | | `autumn restart [project]` | Reset start time to now | `-p`, `-i` |
 | | `autumn discard [project]` | Throw away a running timer (was `delete`) | `-p`, `-i`, `-y` |
