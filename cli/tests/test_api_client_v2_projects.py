@@ -1,12 +1,12 @@
 """v2 project/subproject API façade tests."""
 
-from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, call
 
 import pytest
 import requests
 
 from autumn_cli.api_client import APIClient, APIError
+from autumn_cli.commands.projects import _filter_project_window
 
 
 @pytest.fixture
@@ -49,51 +49,7 @@ def _subproject(subproject_id=11, name="Build", project_id=7):
     }
 
 
-def test_project_translation_has_every_grouped_formatter_field(client):
-    result = client._project_v2_to_legacy(_project())
-
-    assert result["id"] == 7
-    assert result["name"] == "Deep Work"
-    assert result["description"] == "Focused work"
-    assert result["status"] == "active"
-    assert result["total_time"] == 125.5
-    assert result["start_date"] == "2026-01-02"
-    assert result["last_updated"] == "2026-07-15"
-    assert result["session_count"] == 4
-    assert result["avg_session_duration"] == 31.38
-    assert result["context"] == "Work"
-    assert result["tags"] == ["Focus"]
-
-
-def test_grouped_rebuild_has_summary_groups_and_name_order(client, monkeypatch):
-    resources = [
-        _project(1, "Alpha", "active", 60, 2),
-        _project(2, "Beta", "paused", 0, 0),
-        _project(3, "Gamma", "active", 45, 1),
-    ]
-    fetch = MagicMock(return_value=resources)
-    monkeypatch.setattr(client, "_v2_projects", fetch)
-    monkeypatch.setattr(client, "_metadata_ids", MagicMock(return_value=(3, [5])))
-
-    result = client.list_projects_grouped(context="Work", tags=["Focus"])
-
-    fetch.assert_called_once_with({"context_ids": "3", "tag_ids": "5"})
-    assert result["summary"] == {
-        "active": 2,
-        "paused": 1,
-        "complete": 0,
-        "archived": 0,
-        "total": 3,
-    }
-    assert list(result["projects"]) == ["active", "paused", "complete", "archived"]
-    assert [item["name"] for item in result["projects"]["active"]] == [
-        "Alpha",
-        "Gamma",
-    ]
-    assert result["projects"]["paused"][0]["avg_session_duration"] == 0
-
-
-def test_grouped_filters_resolve_v1_metadata_names_to_v2_ids(client, monkeypatch):
+def test_list_projects_resolves_metadata_names_case_insensitively(client, monkeypatch):
     monkeypatch.setattr(
         client,
         "get_discovery_meta",
@@ -107,7 +63,7 @@ def test_grouped_filters_resolve_v1_metadata_names_to_v2_ids(client, monkeypatch
     request = MagicMock(return_value={"count": 0, "total": 0, "projects": []})
     monkeypatch.setattr(client, "_request", request)
 
-    client.list_projects_grouped(context="work", tags=["FOCUS"])
+    client.list_projects(context="work", tags=["FOCUS"])
 
     request.assert_called_once_with(
         "GET",
@@ -142,23 +98,6 @@ def test_v2_project_collection_paginates_until_total(client, monkeypatch):
     ]
 
 
-def test_flat_listing_preserves_compact_and_full_legacy_shapes(client, monkeypatch):
-    fetch = MagicMock(return_value=[_project()])
-    monkeypatch.setattr(client, "_v2_projects", fetch)
-
-    compact = client.list_projects_flat(status="active")
-    full = client.list_projects_flat(search="deep", compact=False)
-
-    assert compact == {"count": 1, "projects": ["Deep Work"]}
-    assert full["count"] == 1
-    assert full["projects"][0]["name"] == "Deep Work"
-    assert full["projects"][0]["total_time"] == 125.5
-    assert fetch.call_args_list == [
-        call({"status": "active"}),
-        call({"search": "deep"}),
-    ]
-
-
 def test_create_project_resolves_metadata_and_posts_non_retry_safe(client, monkeypatch):
     monkeypatch.setattr(client, "_metadata_ids", MagicMock(return_value=(3, [5, 6])))
     request = MagicMock(return_value=_project())
@@ -179,35 +118,7 @@ def test_create_project_resolves_metadata_and_posts_non_retry_safe(client, monke
         },
     )
     assert result["name"] == "Deep Work"
-    assert result["total_time"] == 125.5
-
-
-def test_discovery_cache_refresh_flattens_v2_grouped_equivalent(client, monkeypatch):
-    translated = client._project_v2_to_legacy(_project())
-    monkeypatch.setattr(
-        client,
-        "list_projects_grouped",
-        MagicMock(
-            return_value={
-                "projects": {
-                    "active": [translated],
-                    "paused": [],
-                    "complete": [],
-                    "archived": [],
-                }
-            }
-        ),
-    )
-    save = MagicMock()
-    monkeypatch.setattr("autumn_cli.utils.projects_cache.save_cached_projects", save)
-
-    result = client.get_discovery_projects(refresh=True)
-
-    assert result["cached"] is False
-    assert result["projects"][0]["id"] == 7
-    assert result["projects"][0]["total_time"] == 125.5
-    assert result["projects"][0]["tags"] == ["Focus"]
-    save.assert_called_once_with(result["projects"])
+    assert result["total_minutes"] == 125.5
 
 
 @pytest.mark.parametrize(
@@ -228,23 +139,6 @@ def test_create_project_unknown_metadata_is_friendly(client, monkeypatch, kwargs
         client.create_project("New", **kwargs)
 
 
-def test_get_project_translates_detail_and_subprojects(client, monkeypatch):
-    monkeypatch.setattr(client, "_resolve_project_id", lambda name: 7)
-    resource = _project()
-    resource["subprojects"] = [_subproject()]
-    request = MagicMock(return_value=resource)
-    monkeypatch.setattr(client, "_request", request)
-
-    result = client.get_project("Deep Work")
-
-    request.assert_called_once_with("GET", "/api/v2/projects/7")
-    assert result["context"] == "Work"
-    assert result["tags"] == ["Focus"]
-    assert result["subprojects"][0]["name"] == "Build"
-    assert result["subprojects"][0]["total_time"] == 62.25
-    assert result["subprojects"][0]["avg_session_duration"] == 31.12
-
-
 def test_merge_projects_resolves_names_and_posts_v2_payload(client, monkeypatch):
     monkeypatch.setattr(
         client, "_resolve_project_id", MagicMock(side_effect=[7, 8])
@@ -254,8 +148,7 @@ def test_merge_projects_resolves_names_and_posts_v2_payload(client, monkeypatch)
     monkeypatch.setattr(client, "_request", request)
 
     result = client.merge_projects("One", "Two", "Merged")
-    assert result["message"] == "Successfully merged One and Two into Merged"
-    assert result["project"]["name"] == "Merged"
+    assert result["name"] == "Merged"
     request.assert_called_once_with(
         "POST",
         "/api/v2/projects/merge/",
@@ -270,8 +163,7 @@ def test_merge_subprojects_resolves_names_and_posts_v2_payload(client, monkeypat
     monkeypatch.setattr(client, "_request", request)
 
     result = client.merge_subprojects(7, "Build", "Test", "Merged")
-    assert result["message"] == "Successfully merged Build and Test into Merged"
-    assert result["subproject"]["name"] == "Merged"
+    assert result["name"] == "Merged"
     request.assert_called_once_with(
         "POST",
         "/api/v2/subprojects/merge/",
@@ -343,11 +235,11 @@ def test_delete_project_conflict_envelope_uses_friendly_server_message(client, m
         client.delete_project("Deep Work")
 
 
-def test_grouped_listing_applies_v1_window_semantics_client_side(client, monkeypatch):
+def test_project_window_includes_projects_wholly_inside_and_end_grace_day():
     resources = [
         # wholly inside the window
         {"id": 1, "name": "In", "status": "active", "start_date": "2026-01-10",
-         "last_activity": "2026-01-20", "total_minutes": 10.0, "session_count": 1,
+         "last_activity": "2026-02-01", "total_minutes": 10.0, "session_count": 1,
          "description": "", "context": None, "tags": []},
         # starts before the window -> excluded
         {"id": 2, "name": "Early", "status": "active", "start_date": "2025-12-01",
@@ -362,19 +254,11 @@ def test_grouped_listing_applies_v1_window_semantics_client_side(client, monkeyp
          "last_activity": None, "total_minutes": 0.0, "session_count": 0,
          "description": "", "context": None, "tags": []},
     ]
-    monkeypatch.setattr(client, "_v2_projects", lambda params: resources)
-    monkeypatch.setattr(client, "_metadata_ids", lambda **kw: (None, []))
-
-    grouped = client.list_projects_grouped(
-        start_date="2026-01-01", end_date="2026-01-31"
-    )
-
-    names = [p["name"] for p in grouped["projects"]["active"]]
-    assert names == ["In", "Empty"]
-    assert grouped["summary"]["total"] == 2
+    results = _filter_project_window(resources, "2026-01-01", "2026-01-31")
+    assert [project["name"] for project in results] == ["In", "Empty"]
 
 
-def test_update_project_maps_all_legacy_fields_and_wraps_v2_resource(
+def test_update_project_resolves_metadata_for_v2_payload(
     client, monkeypatch
 ):
     resolve = MagicMock(return_value=7)
@@ -409,10 +293,7 @@ def test_update_project_maps_all_legacy_fields_and_wraps_v2_resource(
             "start_date": "2026-02-03",
         },
     )
-    assert result["ok"] is True
-    assert result["project"]["name"] == "Deep Work"
-    assert result["project"]["context"] == "Work"
-    assert result["project"]["tags"] == ["Focus"]
+    assert result["status"] == "paused"
 
 
 def test_update_project_maps_empty_context_to_v2_null(client, monkeypatch):
@@ -430,43 +311,7 @@ def test_update_project_maps_empty_context_to_v2_null(client, monkeypatch):
     )
 
 
-def test_list_subprojects_uses_v2_detail_and_preserves_compact_and_full_shapes(
-    client, monkeypatch
-):
-    detail = _project()
-    detail["subprojects"] = [_subproject()]
-    request = MagicMock(return_value=detail)
-    monkeypatch.setattr(client, "_resolve_project_id", MagicMock(return_value=7))
-    monkeypatch.setattr(client, "_request", request)
-
-    compact = client.list_subprojects("Deep Work")
-    full = client.list_subprojects("Deep Work", compact=False)
-
-    assert request.call_args_list == [
-        call("GET", "/api/v2/projects/7"),
-        call("GET", "/api/v2/projects/7"),
-    ]
-    assert compact == {
-        "project": "Deep Work",
-        "subprojects": ["Build"],
-    }
-    assert full["project"] == "Deep Work"
-    assert full["project_id"] == 7
-    assert full["subprojects"][0] == {
-        "id": 11,
-        "name": "Build",
-        "description": "Implementation",
-        "project_id": 7,
-        "total_time": 62.25,
-        "total_minutes": 62.25,
-        "last_updated": "2026-07-14",
-        "last_activity": "2026-07-14",
-        "session_count": 2,
-        "avg_session_duration": 31.12,
-    }
-
-
-def test_search_subprojects_uses_v2_detail_and_v1_icontains_shape(
+def test_search_subprojects_matches_case_insensitive_substring(
     client, monkeypatch
 ):
     detail = _project()
@@ -482,15 +327,9 @@ def test_search_subprojects_uses_v2_detail_and_v1_icontains_shape(
 
     request.assert_called_once_with("GET", "/api/v2/projects/7")
     assert [item["name"] for item in result] == ["Build API"]
-    assert result[0]["parent_project"] == 7
-    assert result[0]["project_id"] == 7
-    assert result[0]["total_time"] == 62.25
-    assert result[0]["last_updated"] == "2026-07-14"
-    assert result[0]["user"] is None
-    assert result[0]["start_date"] is None
 
 
-def test_search_subprojects_keeps_v1_no_match_fallback(client, monkeypatch):
+def test_search_subprojects_lists_all_when_no_match(client, monkeypatch):
     detail = _project()
     detail["subprojects"] = [
         _subproject(11, "Build"),
@@ -502,39 +341,3 @@ def test_search_subprojects_keeps_v1_no_match_fallback(client, monkeypatch):
     result = client.search_subprojects("Deep Work", "missing")
 
     assert [item["name"] for item in result] == ["Build", "Write docs"]
-
-
-def test_projects_with_stats_uses_v2_list_and_builds_radar_consumer_shape(
-    client, monkeypatch
-):
-    last_activity = (datetime.now(timezone.utc).date() - timedelta(days=2)).isoformat()
-    resource = _project(total_minutes=125.5, session_count=4)
-    resource["last_activity"] = last_activity
-    fetch = MagicMock(return_value=[resource])
-    metadata = MagicMock(return_value=(3, [5]))
-    request = MagicMock(
-        return_value={
-            **resource,
-            "subprojects": [_subproject(), _subproject(12, "Test")],
-        }
-    )
-    monkeypatch.setattr(client, "_v2_projects", fetch)
-    monkeypatch.setattr(client, "_metadata_ids", metadata)
-    monkeypatch.setattr(client, "_request", request)
-
-    result = client.get_projects_with_stats(context="Work", tags=["Focus"])
-
-    metadata.assert_called_once_with(context="Work", tags=["Focus"])
-    fetch.assert_called_once_with({"context_ids": "3", "tag_ids": "5"})
-    request.assert_called_once_with("GET", "/api/v2/projects/7")
-    assert result == [
-        {
-            "name": "Deep Work",
-            "total_time": 125.5,
-            "computed_total_time": 125.5,
-            "session_count": 4,
-            "subproject_count": 2,
-            "days_since_update": 2,
-            "status": "active",
-        }
-    ]

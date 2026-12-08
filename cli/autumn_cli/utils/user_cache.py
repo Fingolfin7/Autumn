@@ -14,6 +14,7 @@ from ..config import load_account_cache, save_account_cache, clear_account_cache
 
 
 DEFAULT_TTL_SECONDS = 3600  # 1 hour
+CACHE_SCHEMA_VERSION = 2
 
 
 @dataclass
@@ -44,6 +45,8 @@ def load_cached_user(ttl_seconds: int = DEFAULT_TTL_SECONDS) -> Optional[UserSna
     block = load_account_cache("user_cache") or {}
 
     try:
+        if block.get("schema_version") != CACHE_SCHEMA_VERSION:
+            return None
         fetched_at_s = block.get("fetched_at")
         if not fetched_at_s:
             return None
@@ -68,6 +71,7 @@ def save_cached_user(user: Dict[str, Any]) -> None:
     _mem_snapshot = snap
 
     save_account_cache("user_cache", {
+        "schema_version": CACHE_SCHEMA_VERSION,
         "fetched_at": snap.fetched_at.isoformat(),
         "user": user,
     })

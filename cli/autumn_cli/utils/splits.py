@@ -100,12 +100,7 @@ def resolve_split_selection(
         return None, None, []
 
     try:
-        response = client.list_subprojects(project)
-        known = (
-            response.get("subprojects", [])
-            if isinstance(response, dict)
-            else response
-        )
+        known = client.list_subprojects(project)
     except APIError:
         known = []
 

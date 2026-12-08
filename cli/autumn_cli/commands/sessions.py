@@ -9,7 +9,10 @@ from rich.markup import escape
 
 from ..api_client import APIClient, APIError
 from ..utils.console import console
-from ..utils.formatters import format_datetime, format_duration_minutes, parse_utc_to_local
+from ..utils.formatters import (
+    format_datetime, format_duration_minutes, parse_utc_to_local,
+    session_minutes, session_project_name, session_subproject_names,
+)
 from ..utils.log_render import (
     format_subprojects_bracketed,
     render_ranked_sessions_list,
@@ -60,10 +63,10 @@ SESSION_REF = SessionRef()
 
 
 def _session_summary(session: Dict[str, Any]) -> str:
-    start = parse_utc_to_local(session.get("start_time") or session.get("start") or "")
+    start = parse_utc_to_local(session.get("start") or "")
     when = start.strftime("%a %d %b %H:%M") if start else "-"
-    project = session.get("project") or session.get("p") or ""
-    duration = session.get("duration_minutes") or session.get("elapsed") or 0
+    project = session_project_name(session) or ""
+    duration = session_minutes(session) or 0
     return (
         f"#[autumn.id]{session.get('id')}[/] [autumn.time]{when}[/] "
         f"[autumn.duration]{format_duration_minutes(duration)}[/] "
@@ -72,7 +75,7 @@ def _session_summary(session: Dict[str, Any]) -> str:
 
 
 def _recent_sessions(client: APIClient, limit: int = 10) -> List[Dict[str, Any]]:
-    return client.search_sessions(limit=limit, ordering="newest").get("sessions", [])
+    return client.search_sessions(limit=limit, ordering="newest")
 
 
 @click.command()
@@ -81,17 +84,15 @@ def last(project: Optional[str]) -> None:
     """Show the latest completed session and its note."""
     client = APIClient()
     resolved = resolve_project_name(client, project) if project else None
-    sessions = client.search_sessions(project=resolved, limit=1, ordering="newest").get(
-        "sessions", []
-    )
+    sessions = client.search_sessions(project=resolved, limit=1, ordering="newest")
     if not sessions:
         label = f" for [autumn.project]{escape(resolved)}[/]" if resolved else ""
         console.print(f"[autumn.muted]No saved sessions{label}.[/]")
         return
 
     session = sessions[0]
-    name = escape(session.get("project") or session.get("p") or "")
-    end = session.get("end_time") or session.get("end")
+    name = escape(session_project_name(session) or "")
+    end = session.get("end")
     when = format_datetime(end) if end else "Unknown"
     console.print(
         f"[autumn.project]{name}[/]  #[autumn.id]{session['id']}[/]  "
@@ -169,7 +170,7 @@ def _resolve_read_filters(
     resolved_subs = None
     if subprojects and resolved_project:
         try:
-            known = client.list_subprojects(resolved_project).get("subprojects", [])
+            known = client.list_subprojects(resolved_project)
         except APIError:
             known = []
         resolved_subs, sub_warnings = resolve_subproject_params(
@@ -403,7 +404,7 @@ def log(
             extra.update(search=search, related=related)
         if filters["subprojects"]:
             extra["subprojects"] = filters["subprojects"]
-        result = client.log_activity(
+        logs = client.log_activity(
             period=None,
             project=filters["project"],
             start_date=start_date,
@@ -414,16 +415,15 @@ def log(
             **extra,
         )
 
-        logs = result.get("logs", [])
         _print_sessions(
             logs,
-            count=result.get("count", len(logs)),
+            count=len(logs),
             raw=raw,
             show_ids=show_ids,
             max_note_length=note_limit,
             search=search,
             related=related,
-            related_status=result.get("related_status"),
+            related_status=client.related_search_status() if search and related else None,
         )
     except APIError as e:
         console.print(f"[autumn.err]Error:[/] {e}")
@@ -491,7 +491,7 @@ def log_search(
             extra["ordering"] = "newest"
         if filters["subprojects"]:
             extra["subprojects"] = filters["subprojects"]
-        result = client.search_sessions(
+        sessions_list = client.search_sessions(
             project=filters["project"],
             start_date=start_date,
             end_date=end_date,
@@ -505,16 +505,15 @@ def log_search(
             **extra,
         )
 
-        sessions_list = result.get("sessions", [])
         _print_sessions(
             sessions_list,
-            count=result.get("count", len(sessions_list)),
+            count=len(sessions_list),
             raw=raw,
             show_ids=show_ids,
             max_note_length=note_limit,
             search=search,
             related=related,
-            related_status=result.get("related_status"),
+            related_status=client.related_search_status() if search and related and not active else None,
         )
     except APIError as e:
         console.print(f"[autumn.err]Error:[/] {e}")
@@ -618,7 +617,7 @@ def track(
             console.print(f"[autumn.warn]Warning:[/] {warning}")
 
         track_kwargs = {"allocations": allocations} if allocations is not None else {}
-        result = client.track_session(
+        session = client.track_session(
             resolved_project,
             start_iso,
             end_iso,
@@ -627,21 +626,16 @@ def track(
             **track_kwargs,
         )
 
-        if result.get("ok"):
-            session = result.get("session", {})
-            minutes = session.get("elapsed") or session.get("duration_minutes", 0)
-            console.print("[autumn.ok]Session tracked.[/]")
-            console.print(
-                f"Tracked [autumn.project]{resolved_project}[/] "
-                f"{format_subprojects_bracketed(session)}, "
-                f"[autumn.duration]{format_duration_minutes(minutes)}[/] "
-                f"[autumn.muted]([/][autumn.time]{start_iso[:16]}[/] [autumn.muted]to[/] "
-                f"[autumn.time]{end_iso[11:16]}[/][autumn.muted])[/]"
-            )
-            console.print(_format_session_id_line(session.get("id")))
-
-        else:
-            console.print(f"[autumn.err]Error:[/] {result.get('error', 'Unknown error')}")
+        minutes = session_minutes(session) or 0
+        console.print("[autumn.ok]Session tracked.[/]")
+        console.print(
+            f"Tracked [autumn.project]{resolved_project}[/] "
+            f"{format_subprojects_bracketed(session)}, "
+            f"[autumn.duration]{format_duration_minutes(minutes)}[/] "
+            f"[autumn.muted]([/][autumn.time]{start_iso[:16]}[/] [autumn.muted]to[/] "
+            f"[autumn.time]{end_iso[11:16]}[/][autumn.muted])[/]"
+        )
+        console.print(_format_session_id_line(session.get("id")))
     except APIError as e:
         console.print(f"[autumn.err]Error:[/] {e}")
         raise click.Abort()
@@ -839,14 +833,14 @@ def edit_session(
         def _current() -> Dict[str, Any]:
             nonlocal current
             if current is None:
-                current = client.get_session(session_id).get("session", {})
+                current = client.get_session(session_id)
             return current
 
         allocations = None
         if split_spec is not None:
             effective_project = resolved_project
             if not effective_project:
-                effective_project = _current().get("p") or _current().get("project")
+                effective_project = session_project_name(_current())
             if not effective_project:
                 raise APIError("Could not determine the session's project.")
             subprojects_list, allocations, sub_warnings = resolve_split_selection(
@@ -856,8 +850,7 @@ def edit_session(
                 console.print(f"[autumn.warn]Warning:[/] {warning}")
         elif subprojects and resolved_project:
             try:
-                known_subs_res = client.list_subprojects(resolved_project)
-                known_subs = known_subs_res.get("subprojects", []) if isinstance(known_subs_res, dict) else known_subs_res
+                known_subs = client.list_subprojects(resolved_project)
             except APIError:
                 known_subs = []
             resolved_subs, sub_warnings = resolve_subproject_params(
@@ -873,7 +866,7 @@ def edit_session(
         start_iso, end_iso = _edit_window(start, end, duration_seconds, _current)
 
         edit_kwargs = {"allocations": allocations} if allocations is not None else {}
-        result = client.edit_session(
+        session = client.edit_session(
             session_id=session_id,
             project=resolved_project,
             subprojects=subprojects_list,
@@ -884,27 +877,22 @@ def edit_session(
             **edit_kwargs,
         )
 
-        if result.get("ok"):
-            session = result.get("session", {})
-            updated_id = session.get("id", session_id)
-            proj_name = session.get("p") or session.get("project")
-            duration = session.get("elapsed") or session.get("dur") or 0
+        updated_id = session.get("id", session_id)
+        proj_name = session_project_name(session)
+        duration = session_minutes(session) or 0
 
-            console.print("[autumn.ok]Session updated.[/]")
-            console.print(
-                f"[autumn.label]Session ID:[/] [autumn.id]{updated_id}[/] "
-                "[autumn.muted](unchanged)[/]"
-            )
-            console.print(f"[autumn.label]Project:[/] [autumn.project]{proj_name}[/]")
-            console.print(f"[autumn.label]Duration:[/] [autumn.duration]{format_duration_minutes(duration)}[/]")
+        console.print("[autumn.ok]Session updated.[/]")
+        console.print(
+            f"[autumn.label]Session ID:[/] [autumn.id]{updated_id}[/] "
+            "[autumn.muted](unchanged)[/]"
+        )
+        console.print(f"[autumn.label]Project:[/] [autumn.project]{proj_name}[/]")
+        console.print(f"[autumn.label]Duration:[/] [autumn.duration]{format_duration_minutes(duration)}[/]")
 
-            if session.get("subs"):
-                subs_str = ", ".join(session.get("subs", []))
-                console.print(f"[autumn.label]Subprojects:[/] [autumn.subproject]{subs_str}[/]")
-        else:
-            console.print(f"[autumn.err]Error:[/] {result.get('error', 'Unknown error')}")
-            raise click.Abort()
-
+        subs = session_subproject_names(session)
+        if subs:
+            subs_str = ", ".join(subs)
+            console.print(f"[autumn.label]Subprojects:[/] [autumn.subproject]{subs_str}[/]")
     except APIError as e:
         console.print(f"[autumn.err]Error:[/] {e}")
         raise click.Abort()
@@ -968,16 +956,11 @@ def delete_session(session_id: Any, yes: bool):
             console.print("[autumn.muted]Cancelled.[/]")
             return
 
-        result = client.delete_session(session_id)
-
-        if result.get("ok", True):
-            deleted_id = result.get("deleted", session_id)
-            console.print(
-                f"[autumn.warn]Session deleted[/] (Session ID: {deleted_id})",
-                highlight=True,
-            )
-        else:
-            raise click.ClickException(result.get("error", "Unknown error"))
+        client.delete_session(session_id)
+        console.print(
+            f"[autumn.warn]Session deleted[/] (Session ID: {session_id})",
+            highlight=True,
+        )
     except APIError as e:
         console.print(f"[autumn.err]Error:[/] {e}")
         raise click.Abort()

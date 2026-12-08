@@ -14,7 +14,6 @@ from __future__ import annotations
 from collections import OrderedDict
 from datetime import datetime
 import re
-from textwrap import wrap
 from typing import Dict, Any, Iterable, List, Optional, Union
 
 from .formatters import (
@@ -22,7 +21,9 @@ from .formatters import (
     format_log_date_header,
     format_time_hms,
     format_day_total_minutes,
-    format_datetime,
+    session_minutes,
+    session_project_name,
+    session_subproject_names,
     parse_utc_to_local,
 )
 
@@ -40,23 +41,10 @@ def _normalize_ws(text: str) -> str:
     return (text or "").strip().replace("\r", " ").replace("\n", " ")
 
 
-def _session_start_iso(session: Dict[str, Any]) -> str:
-    return session.get("start") or session.get("start_time") or ""
-
-
-def _session_end_iso(session: Dict[str, Any]) -> str:
-    return session.get("end") or session.get("end_time") or ""
-
-
-def _parse_iso(dt: str) -> Optional[datetime]:
-    """Parse ISO datetime string from server (UTC) to local timezone."""
-    return parse_utc_to_local(dt)
-
-
 def _session_date_key(session: Dict[str, Any]) -> str:
     """Date key for grouping in local timezone. Falls back to 'Unknown date'."""
-    iso = _session_start_iso(session)
-    parsed = _parse_iso(iso)
+    iso = session.get("start") or ""
+    parsed = parse_utc_to_local(iso)
     if parsed:
         # Use local date for grouping
         return parsed.date().isoformat()
@@ -67,26 +55,10 @@ def _session_date_key(session: Dict[str, Any]) -> str:
 
 
 def _duration_minutes(session: Dict[str, Any]) -> float:
-    dur = (
-        session.get("dur")
-        or session.get("duration_minutes")
-        or session.get("elapsed_minutes")
-        or session.get("elapsed")
-        or 0
-    )
     try:
-        return float(dur or 0)
+        return float(session_minutes(session) or 0)
     except (ValueError, TypeError):
         return 0.0
-
-
-def _session_project(session: Dict[str, Any]) -> str:
-    return session.get("project") or session.get("p") or ""
-
-
-def _session_subs(session: Dict[str, Any]) -> List[str]:
-    subs = session.get("subprojects") or session.get("subs") or []
-    return list(subs) if subs else []
 
 
 def _is_even_allocation(allocation_bp: List[int]) -> bool:
@@ -100,16 +72,6 @@ def _is_even_allocation(allocation_bp: List[int]) -> bool:
 def _format_allocation_percent(allocation_bp: int) -> str:
     percent = allocation_bp / 100
     return f"{percent:g}%"
-
-
-def _wrap_note(note: str, *, width: int = 90) -> List[str]:
-    note = _normalize_ws(note)
-    if not note:
-        return []
-    # Avoid surprising breaks when the note is short; wrap only when necessary.
-    if len(note) <= width:
-        return [note]
-    return wrap(note, width=width, break_long_words=False, break_on_hyphens=False)
 
 
 def _truncate_note(note: str, limit: Optional[int]) -> tuple[str, bool]:
@@ -128,7 +90,7 @@ def _truncate_note(note: str, limit: Optional[int]) -> tuple[str, bool]:
 
 def format_subprojects_bracketed(session: Dict[str, Any]) -> str:
     """Format a session's subprojects, showing percentages only when non-even."""
-    subs = _session_subs(session)
+    subs = session_subproject_names(session)
     if not subs:
         return "[]"
 
@@ -157,70 +119,6 @@ def format_subprojects_bracketed(session: Dict[str, Any]) -> str:
     return f"[{inner}]"
 
 
-def render_session_block(session: Dict[str, Any]) -> str:
-    """Render a single session entry (for logs)."""
-    sid = session.get("id")
-    project = session.get("p") or session.get("project") or ""
-    subs = session.get("subs") or session.get("subprojects") or []
-
-    start_raw = _session_start_iso(session)
-    end_raw = session.get("end") or session.get("end_time")
-
-    note = _normalize_ws(session.get("note") or "")
-
-    start = format_datetime(start_raw) if start_raw else "-"
-    end = format_datetime(end_raw) if end_raw else "Active"
-    dur_str = format_duration_minutes(_duration_minutes(session))
-
-    active = end_raw in (None, "", 0)
-    header_style = "autumn.ok" if active else "autumn.title"
-
-    # Use autumn.duration for duration in single block view
-    lines = [
-        f"[{header_style}]• #{sid}[/]  [autumn.project]{project}[/]  [autumn.duration]({dur_str})[/]",
-        f"  [autumn.label]Start:[/] [autumn.time]{start}[/]",
-        f"  [autumn.label]End:[/]   [autumn.time]{end}[/]",
-    ]
-
-
-    if subs:
-        lines.append(f"  [autumn.label]Subs:[/]  [autumn.subproject]{', '.join(subs)}[/]")
-
-    if note:
-        lines.append(f"  [autumn.label]Note:[/]  [autumn.note]{note}[/]")
-
-    return "\n".join(lines)
-
-
-def render_active_timer_block(session: Dict[str, Any]) -> str:
-    """Render a single active timer entry (for `autumn status`).
-
-    Status only shows active timers, so we omit End and emphasize current duration.
-    """
-    sid = session.get("id")
-    project = session.get("p") or session.get("project") or ""
-    subs = session.get("subs") or session.get("subprojects") or []
-
-    start_raw = _session_start_iso(session)
-    note = _normalize_ws(session.get("note") or "")
-
-    start = format_datetime(start_raw) if start_raw else "-"
-    dur_str = format_duration_minutes(_duration_minutes(session))
-
-    lines = [
-        f"[autumn.ok]▶ #{sid}[/]  [autumn.project]{project}[/]  [autumn.duration]{dur_str}[/]",
-        f"  [autumn.label]Started:[/] [autumn.time]{start}[/]",
-    ]
-
-
-    if subs:
-        lines.append(f"  [autumn.label]Subs:[/]    [autumn.subproject]{', '.join(subs)}[/]")
-    if note:
-        lines.append(f"  [autumn.label]Note:[/]    [autumn.note]{note}[/]")
-
-    return "\n".join(lines)
-
-
 def _markdown_note_renderable(note: str) -> object:
     """Render note Markdown using autumn.note as the base style.
 
@@ -245,11 +143,10 @@ def _append_session(
     max_note_length: Optional[int],
 ) -> None:
     """Append one session's line (and Markdown note, if any) to ``items``."""
-    start = format_time_hms(_session_start_iso(s))
-    end = format_time_hms(_session_end_iso(s))
+    start = format_time_hms(s.get("start") or "")
+    end = format_time_hms(s.get("end") or "")
     dur_str = format_duration_minutes(_duration_minutes(s))
-    project = _session_project(s)
-    subs = _session_subs(s)
+    project = session_project_name(s) or ""
     note_raw = s.get("note") or ""
 
     subs_bracket = format_subprojects_bracketed(s)
@@ -338,8 +235,8 @@ def render_sessions_list(
 
         def _sort_key(sess: Dict[str, Any]):
 
-            end_iso = _session_end_iso(sess)
-            start_iso = _session_start_iso(sess)
+            end_iso = sess.get("end") or ""
+            start_iso = sess.get("start") or ""
             return end_iso or start_iso
 
         for s in sorted(day_sessions, key=_sort_key):
@@ -397,15 +294,14 @@ def render_active_timers_list(sessions: Iterable[Dict[str, Any]]) -> str:
         sid = s.get("id")
         sid_suffix = f"\nSession ID: #[autumn.id]{sid}[/]" if sid is not None else ""
 
-        project = _session_project(s)
-        subs = _session_subs(s)
+        project = session_project_name(s) or ""
         dur_str = format_duration_minutes(_duration_minutes(s))
 
         subs_bracket = format_subprojects_bracketed(s)
 
-        stop_at_raw = s.get("stop_at") or s.get("auto_stop_at")
+        stop_at_raw = s.get("auto_stop_at")
         auto_stop_info = ""
-        stop_at = _parse_iso(stop_at_raw) if stop_at_raw else None
+        stop_at = parse_utc_to_local(stop_at_raw) if stop_at_raw else None
         if stop_at is not None:
             remaining_seconds = (stop_at - datetime.now(stop_at.tzinfo)).total_seconds()
             if remaining_seconds <= 0:

@@ -48,8 +48,6 @@ def _client_calls():
         if node.func.attr == "_request" and len(node.args) >= 2:
             method = node.args[0].value if isinstance(node.args[0], ast.Constant) else None
             endpoint = node.args[1]
-        elif node.func.attr == "_delete_no_content" and node.args:
-            method, endpoint = "DELETE", node.args[0]
         else:
             continue
         path = _template(endpoint)

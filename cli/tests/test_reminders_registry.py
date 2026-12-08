@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import json
+from click.testing import CliRunner
+from autumn_cli.commands.reminders_cmd import reminders
+
 from autumn_cli.utils import reminders_registry as rr
 
 
@@ -57,3 +61,111 @@ def test_registry_add_and_remove(monkeypatch, tmp_path):
 
     entries2 = rr.load_entries(prune_dead=False)
     assert entries2 == []
+
+
+def test_registry_prunes_placeholder_pid_999(monkeypatch, tmp_path):
+    monkeypatch.setattr(rr, "REMINDERS_FILE", tmp_path / "reminders.json")
+    monkeypatch.setattr(rr, "_session_active", lambda session_id: True)
+    state = {
+        "reminders": [
+            {"pid": 999, "session_id": 123, "project": "MyProj", "created_at": "t", "mode": "remind-in"},
+            {"pid": 55555, "session_id": 1, "project": "Real", "created_at": "t", "mode": "remind-every"},
+        ]
+    }
+
+    monkeypatch.setattr(rr, "load_config", lambda: dict(state))
+
+    def fake_save_config(cfg):
+        state.clear()
+        state.update(cfg)
+
+    monkeypatch.setattr(rr, "save_config", fake_save_config)
+    monkeypatch.setattr(rr, "_is_pid_alive", lambda pid: True)
+
+    entries = rr.load_entries(prune_dead=True)
+    assert all(e.pid != 999 for e in entries)
+
+
+def test_load_entries_prunes_inactive_session(monkeypatch, tmp_path):
+    reminders_file = tmp_path / "reminders.json"
+    monkeypatch.setattr(rr, "REMINDERS_FILE", reminders_file)
+
+    # Initial state in reminders.json
+    entries = [
+        {
+            "pid": 4242,
+            "session_id": 123,
+            "project": "p",
+            "created_at": "2026-01-01T00:00:00Z",
+            "mode": "remind-every",
+            "remind_every": "30s",
+            "remind_poll": "30s",
+        }
+    ]
+    reminders_file.write_text(json.dumps(entries))
+
+    # Mock load_config to return empty
+    monkeypatch.setattr(rr, "load_config", lambda: {})
+
+    # PID liveness returns True so we exercise the session pruning branch.
+    monkeypatch.setattr(rr, "_is_pid_alive", lambda pid: True)
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def get_timer_status(self, session_id=None, project=None):
+            return []
+
+    monkeypatch.setattr("autumn_cli.api_client.APIClient", FakeClient)
+
+    # Act
+    loaded_entries = rr.load_entries(prune_dead=True)
+
+    # Assert
+    assert loaded_entries == []
+    # ensure we wrote back the pruned list
+    data = json.loads(reminders_file.read_text())
+    assert data == []
+
+
+def test_registry_ignores_corrupt_json(monkeypatch, tmp_path):
+    # Simulate a corrupted reminders.json.
+    reminders_file = tmp_path / "reminders.json"
+    monkeypatch.setattr(rr, "REMINDERS_FILE", reminders_file)
+
+    # Write corrupt data
+    reminders_file.write_text("not json")
+
+    monkeypatch.setattr(rr, "load_config", lambda: {})
+    entries = rr.load_entries(prune_dead=False)
+    assert entries == []
+
+
+
+def test_reminders_list_does_not_clear_when_pid_check_errors(monkeypatch, tmp_path):
+    # If pid liveness check raises, we should conservatively keep entries.
+    reminders_file = tmp_path / "reminders.json"
+    monkeypatch.setattr(rr, "REMINDERS_FILE", reminders_file)
+
+    # Initial state in reminders.json
+    entries = [
+        {"pid": 1, "session_id": 2, "project": "p", "created_at": "t", "mode": "m"}
+    ]
+    reminders_file.write_text(json.dumps(entries))
+
+    # Mock load_config to return empty (no migration)
+    monkeypatch.setattr(rr, "load_config", lambda: {})
+
+    def boom(pid: int) -> bool:
+        raise RuntimeError("nope")
+
+    monkeypatch.setattr(rr, "_is_pid_alive", boom)
+
+    runner = CliRunner()
+    result = runner.invoke(reminders, ["list"])
+    assert result.exit_code == 0
+
+    # Entry should still be present (conservative behavior).
+    data = json.loads(reminders_file.read_text())
+    assert data

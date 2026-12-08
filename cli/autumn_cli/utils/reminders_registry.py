@@ -149,35 +149,9 @@ def _session_active(session_id: int | None) -> bool:
 
     try:
         # Use unfiltered status check (list all active) to handle stopped sessions robustly.
-        st = client.get_timer_status(session_id=None)
-        if not isinstance(st, dict) or not st.get("ok"):
-            return False
+        from .auto_stop import session_is_active
 
-        sessions = st.get("sessions")
-        if isinstance(sessions, list):
-            for s in sessions:
-                if not isinstance(s, dict):
-                    continue
-                sid = s.get("id")
-                try:
-                    if sid is not None and int(sid) == int(session_id):
-                        if "active" in s:
-                            return bool(s.get("active"))
-                        # If it's returned in the active list, treat as active.
-                        return True
-                except (ValueError, TypeError):
-                    continue
-            # Not found in active list -> Inactive
-            return False
-
-        # Fallback: check legacy single-session shape
-        one = st.get("session")
-        if isinstance(one, dict):
-            if "active" in one:
-                return bool(one.get("active"))
-            return one.get("end") in (None, "")
-
-        return bool(st.get("active", 0))
+        return session_is_active(client.get_timer_status(session_id=None), session_id)
     except APIError as e:
         # If the backend raises for "session not found", prune.
         msg = str(e).lower()

@@ -3,7 +3,6 @@ from __future__ import annotations
 from click.testing import CliRunner
 
 from autumn_cli.commands.sessions import delete_session, log, track
-from autumn_cli.commands.meta import meta_audit
 from autumn_cli.commands.timer import start, stop, status
 
 
@@ -12,25 +11,16 @@ class _TimerClient:
         pass
 
     def get_discovery_projects(self, ttl_seconds=300, refresh=False):
-        return {"projects": [{"name": "MyProj", "status": "active"}], "cached": True}
+        return [{"name": "MyProj", "status": "active"}]
 
-    def list_subprojects(self, project, compact=True):
-        return {"subprojects": []}
+    def list_subprojects(self, project):
+        return []
 
     def start_timer(self, project, subprojects, note):
-        return {"ok": True, "session": {"id": 101, "subs": subprojects or [], "note": note}}
+        return {'id': 101, 'subproject_allocations': [{'name': name} for name in subprojects or []], 'note': note}
 
     def stop_timer(self, session_id=None, project=None, note=None):
-        return {
-            "ok": True,
-            "duration": 39,
-            "session": {
-                "id": 101,
-                "p": project or "MyProj",
-                "subs": ["meals"],
-                "note": note,
-            },
-        }
+        return {'id': 101, 'project': {'name': project or 'MyProj'}, 'subproject_allocations': [{'name': 'meals'}], 'note': note, 'duration_minutes': 39}
 
 
 class _TrackClient:
@@ -38,21 +28,18 @@ class _TrackClient:
         pass
 
     def get_discovery_projects(self, ttl_seconds=300, refresh=False):
-        return {"projects": [{"name": "First Ascent", "status": "active"}], "cached": True}
+        return [{"name": "First Ascent", "status": "active"}]
 
-    def list_subprojects(self, project, compact=True):
-        return {"subprojects": [{"name": "meals"}]}
+    def list_subprojects(self, project):
+        return [{"name": "meals"}]
 
     def track_session(self, project, start, end, subprojects=None, note=None):
         return {
-            "ok": True,
-            "session": {
-                "id": 202,
-                "elapsed": 39,
-                "subs": subprojects or [],
-                "note": note,
-            },
-        }
+                   'id': 202,
+                   'duration_minutes': 39,
+                   'subproject_allocations': [{'name': name} for name in subprojects or []],
+                   'note': note,
+               }
 
 
 class _StatusClient:
@@ -60,11 +47,7 @@ class _StatusClient:
         pass
 
     def get_timer_status(self, session_id=None, project=None):
-        return {
-            "ok": True,
-            "active": 1,
-            "sessions": [{"id": 303, "p": "MyProj", "subs": ["meals"], "elapsed": 5}],
-        }
+        return [{'id': 303, 'project': {'name': 'MyProj'}, 'subproject_allocations': [{'name': 'meals'}], 'elapsed_minutes': 5, 'active': True}]
 
 
 class _LogClient:
@@ -84,20 +67,17 @@ class _LogClient:
         tags=None,
         exclude=None,
     ):
-        return {
-            "count": 1,
-            "logs": [
-                {
-                    "id": 404,
-                    "project": "MyProj",
-                    "subprojects": ["meals"],
-                    "start_time": "2026-01-01T10:00:00",
-                    "end_time": "2026-01-01T10:30:00",
-                    "duration_minutes": 30,
-                    "note": "Breakfast",
-                }
-            ],
-        }
+        return [
+            {
+                'id': 404,
+                'project': {'name': 'MyProj'},
+                'subproject_allocations': [{'name': 'meals'}],
+                'start': '2026-01-01T10:00:00',
+                'end': '2026-01-01T10:30:00',
+                'duration_minutes': 30,
+                'note': 'Breakfast',
+            }
+        ]
 
 
 class _DeleteSessionClient:
@@ -105,33 +85,7 @@ class _DeleteSessionClient:
         pass
 
     def delete_session(self, session_id):
-        return {"ok": True, "deleted": session_id}
-
-
-class _AuditClient:
-    def __init__(self, *args, **kwargs):
-        pass
-
-    def audit_totals(self, dry_run=False):
-        return {
-            "ok": True,
-            "dry_run": dry_run,
-            "projects": {"count": 3, "changed": 1, "delta": 9.0},
-            "subprojects": {"count": 5, "changed": 2, "delta": -3.5},
-            "changed_projects": [
-                {"id": 1, "name": "Autumn", "before": 10.0, "after": 19.0, "delta": 9.0}
-            ],
-            "changed_subprojects": [
-                {
-                    "id": 2,
-                    "name": "CLI",
-                    "project": "Autumn",
-                    "before": 5.0,
-                    "after": 1.5,
-                    "delta": -3.5,
-                }
-            ],
-        }
+        return
 
 
 def test_start_output_uses_status_style(monkeypatch):
@@ -254,49 +208,3 @@ def test_delete_session_output_uses_session_id(monkeypatch):
     assert result.exit_code == 0
     assert any("Session deleted" in line for line in printed)
     assert any("Session ID: 404" in line for line in printed)
-
-
-def test_audit_output_uses_delta_key_from_api_docs(monkeypatch):
-    printed = []
-
-    monkeypatch.setattr("autumn_cli.commands.meta.APIClient", _AuditClient)
-    monkeypatch.setattr("autumn_cli.commands.meta.clear_cached_projects", lambda: None)
-    monkeypatch.setattr("autumn_cli.commands.meta.clear_cached_activity", lambda: None)
-    monkeypatch.setattr(
-        "autumn_cli.commands.meta.console.print",
-        lambda *args, **kwargs: printed.append(" ".join(str(a) for a in args)),
-    )
-
-    runner = CliRunner()
-    result = runner.invoke(meta_audit, [])
-    assert result.exit_code == 0
-    assert any("delta: +9.0 min" in line for line in printed)
-    assert any("delta: -3.5 min" in line for line in printed)
-    assert any("Autumn" in line and "10.0 -> 19.0" in line for line in printed)
-    assert any("CLI" in line and "5.0 -> 1.5" in line for line in printed)
-
-
-def test_audit_dry_run_labels_preview(monkeypatch):
-    printed = []
-    cleared = {"projects": 0, "activity": 0}
-
-    monkeypatch.setattr("autumn_cli.commands.meta.APIClient", _AuditClient)
-    monkeypatch.setattr(
-        "autumn_cli.commands.meta.clear_cached_projects",
-        lambda: cleared.__setitem__("projects", cleared["projects"] + 1),
-    )
-    monkeypatch.setattr(
-        "autumn_cli.commands.meta.clear_cached_activity",
-        lambda: cleared.__setitem__("activity", cleared["activity"] + 1),
-    )
-    monkeypatch.setattr(
-        "autumn_cli.commands.meta.console.print",
-        lambda *args, **kwargs: printed.append(" ".join(str(a) for a in args)),
-    )
-
-    runner = CliRunner()
-    result = runner.invoke(meta_audit, ["--dry-run"])
-    assert result.exit_code == 0
-    assert any("Audit preview complete" in line for line in printed)
-    assert any("Dry run only" in line for line in printed)
-    assert cleared == {"projects": 0, "activity": 0}

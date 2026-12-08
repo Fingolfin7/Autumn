@@ -28,7 +28,7 @@ from ..utils.notify import send_notification
 from ..utils.formatters import format_duration_minutes
 from ..utils.scheduler import sleep_seconds
 from ..utils.reminders_registry import update_next_fire_at
-from ..utils.auto_stop import session_still_active_after_auto_stop
+from ..utils.auto_stop import session_is_active, session_still_active_after_auto_stop
 
 
 DAEMON_LOG = CONFIG_DIR / "daemon.log"
@@ -72,8 +72,7 @@ def _is_session_active(client: APIClient, session_id: int | None) -> bool:
     - the session is stopped (inactive/end set)
     - the session is deleted / not found
 
-    If the status check fails due to a transient error, we default to *inactive*
-    after an "ok: false" response, but still treat exceptions conservatively.
+    Treat transient errors conservatively.
     """
     # Standalone reminder (no session) -> always "active" until task done.
     if session_id is None:
@@ -83,46 +82,8 @@ def _is_session_active(client: APIClient, session_id: int | None) -> bool:
         # Fetch all active sessions. This avoids ambiguity where querying by ID
         # might raise an APIError (e.g. 404) if the session is stopped, which
         # we might mistakenly swallow as a network error.
-        st = client.get_timer_status(session_id=None)
-        if not isinstance(st, dict):
-            return False
-
-        # If the server responded but indicates failure, assume the session isn't active.
-        if not st.get("ok"):
-            return False
-
-        # Look for our session in the active list
-        sessions = st.get("sessions")
-        if isinstance(sessions, list):
-            for s in sessions:
-                if not isinstance(s, dict):
-                    continue
-                sid = s.get("id")
-                try:
-                    if sid is not None and int(sid) == int(session_id):
-                        if "active" in s:
-                            return bool(s.get("active"))
-                        # If it's returned in the active list, treat as active.
-                        return True
-                except Exception:
-                    continue
-            # If we successfully parsed the list and didn't find it, it's not active.
-            return False
-
-        # Fallback: check legacy single-session shape or active count
-        one = st.get("session")
-        if isinstance(one, dict):
-            try:
-                sid_one = one.get("id")
-                if sid_one is not None and int(sid_one) != int(session_id):
-                    return False
-            except Exception:
-                pass
-            if "active" in one:
-                return bool(one.get("active"))
-            return one.get("end") in (None, "")
-
-        return bool(st.get("active", 0))
+        timers = client.get_timer_status(session_id=None)
+        return session_is_active(timers, session_id)
 
     except APIError as e:
         # If the server tells us the session doesn't exist anymore, exit.
@@ -142,30 +103,9 @@ def _elapsed_str(client: APIClient, session_id: int | None) -> str:
     if session_id is None:
         return "?"
     try:
-        st = client.get_timer_status(session_id=session_id)
-
-        if not st.get("ok"):
-            return "?"
-
-        one = st.get("session")
-        if isinstance(one, dict):
-            mins = one.get("elapsed") or one.get("dur") or 0
-            return format_duration_minutes(mins)
-
-        sessions = st.get("sessions") or []
-        if sessions:
-            chosen = None
-            for s in sessions:
-                sid = s.get("id")
-                try:
-                    if sid is not None and int(sid) == int(session_id):
-                        chosen = s
-                        break
-                except Exception:
-                    continue
-            s0 = chosen or sessions[0]
-            mins = s0.get("elapsed") or s0.get("dur") or 0
-            return format_duration_minutes(mins)
+        timers = client.get_timer_status(session_id=session_id)
+        if timers:
+            return format_duration_minutes(timers[0].get("elapsed_minutes") or 0)
     except Exception:
         pass
     return "?"

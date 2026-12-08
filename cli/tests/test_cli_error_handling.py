@@ -186,7 +186,7 @@ def test_api_false_result_uses_nonzero_exit(monkeypatch):
             pass
 
         def stop_timer(self, *args, **kwargs):
-            return {"ok": False, "error": "No active timer found."}
+            raise APIError("No active timer found.")
 
     monkeypatch.setattr("autumn_cli.commands.timer.APIClient", _FailedStopClient)
 

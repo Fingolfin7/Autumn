@@ -70,6 +70,7 @@ def import_cmd(
         console.print(f"[autumn.err]Error:[/] {error}")
         raise click.Abort()
 
+    # Keep the existing CLI summary output when the v2 response is flat.
     summary = result.get("summary", {})
     console.print("[autumn.ok]Import complete.[/]")
     console.print(f"[autumn.label]Projects created:[/] {summary.get('projects_created', 0)}")

@@ -62,7 +62,7 @@ def test_reminder_daemon_auto_stop_notifies_without_stopping_inactive_session(mo
 
     class _Client:
         def get_timer_status(self, session_id=None, project=None):
-            return {"ok": True, "session": {"id": 1, "active": False}}
+            return []
 
         def stop_timer(self, session_id=None, project=None, note=None):
             calls["stop"] += 1

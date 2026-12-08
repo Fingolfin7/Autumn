@@ -8,8 +8,6 @@ from rich.markdown import Markdown
 from rich.table import Table
 from rich.text import Text
 
-from .console import console
-
 
 def parse_utc_to_local(iso_string: str) -> Optional[datetime]:
     """Parse UTC ISO string and convert to local timezone.
@@ -74,14 +72,6 @@ def format_duration_minutes(minutes: float) -> str:
     return f"{mins:02d}m {secs:02d}s"
 
 
-def format_duration_hours(hours: float) -> str:
-    """Format duration in hours to human-readable string."""
-    if hours is None:
-        return "N/A"
-
-    return f"{hours:.2f}h"
-
-
 def format_datetime(iso_string: str) -> str:
     """Format ISO datetime string to readable format in local timezone.
 
@@ -91,14 +81,6 @@ def format_datetime(iso_string: str) -> str:
     dt = parse_utc_to_local(iso_string)
     if dt:
         return dt.strftime("%d %b %Y %H:%M")
-    return iso_string
-
-
-def format_date(iso_string: str) -> str:
-    """Format ISO date/datetime string to date only in local timezone."""
-    dt = parse_utc_to_local(iso_string)
-    if dt:
-        return dt.strftime("%Y-%m-%d")
     return iso_string
 
 
@@ -152,118 +134,30 @@ def format_day_total_minutes(total_minutes: float) -> str:
     return f"{minutes:02d}m {secs:02d}s"
 
 
-def _get_session_fields(session: Dict) -> Dict[str, Any]:
-    """Normalize session dict keys from various API responses."""
-    project = session.get("p") or session.get("project") or ""
-    subs = session.get("subs") or session.get("subprojects") or []
-
-    start_raw = session.get("start") or session.get("start_time") or ""
-    end_raw = session.get("end") or session.get("end_time")
-
-    duration = (
-        session.get("dur")
-        or session.get("duration_minutes")
-        or session.get("elapsed_minutes")
-        or session.get("elapsed")
-        or 0
-    )
-
-    note = session.get("note") or ""
-
-    return {
-        "id": session.get("id"),
-        "project": project,
-        "subprojects": subs,
-        "start": start_raw,
-        "end": end_raw,
-        "duration": duration,
-        "note": note,
-    }
+def session_project_name(session: Dict) -> Optional[str]:
+    return (session.get("project") or {}).get("name")
 
 
-def sessions_table(
-    sessions: List[Dict],
-    *,
-    show_notes: bool = True,
-    note_width: int = 40,
-) -> Table:
-    """Create a Rich table for sessions.
-
-    Note: we return a Table so commands can print it with consistent styling.
-    """
-    table = Table(show_header=True, header_style="autumn.title", show_lines=False)
-
-    table.add_column("ID", style="autumn.id", no_wrap=True)
-    table.add_column("Project", style="autumn.project")
-    table.add_column("Subprojects", style="autumn.subproject")
-    table.add_column("Start", style="autumn.time", no_wrap=True)
-    table.add_column("End", style="autumn.time", no_wrap=True)
-    table.add_column("Dur", style="autumn.time", no_wrap=True, justify="right")
-    if show_notes:
-        table.add_column(
-            "Note", style="autumn.note", overflow="fold", max_width=note_width
-        )
-
-    if not sessions:
-        table.add_row(
-            "-", "-", "-", "-", "-", "-", "No sessions found." if show_notes else ""
-        )
-        return table
-
-    for s in sessions:
-        f = _get_session_fields(s)
-        subs_str = ", ".join(f["subprojects"]) if f["subprojects"] else "-"
-
-        start_str = format_datetime(f["start"])
-        end_str = format_datetime(f["end"]) if f["end"] else "Active"
-        dur_str = format_duration_minutes(
-            float(f["duration"]) if f["duration"] is not None else 0
-        )
-
-        row = [
-            str(f["id"] or ""),
-            f["project"],
-            subs_str,
-            start_str,
-            end_str,
-            dur_str,
-        ]
-        if show_notes:
-            note = f["note"].strip().replace("\r", " ").replace("\n", " ")
-            row.append(note)
-
-        # Highlight active sessions
-        style = "autumn.ok" if not f["end"] else None
-        table.add_row(*row, style=style)
-
-    return table
+def session_subproject_names(session: Dict) -> List[str]:
+    return [allocation["name"] for allocation in session.get("subproject_allocations") or []]
 
 
-def format_sessions_table(sessions: List[Dict], compact: bool = True) -> str:
-    """Backwards-compatible wrapper.
+def session_minutes(session: Dict) -> Optional[float]:
+    return session.get("elapsed_minutes" if session.get("active") else "duration_minutes")
 
-    Older commands called this and expected a string; now we render a Rich table.
-    Always includes notes in compact mode (per request).
-    """
-    table = sessions_table(sessions, show_notes=True)
-    with console.capture() as capture:
-        console.print(table)
-    return capture.get()
+
+def average_session_minutes(total_minutes: float, session_count: int) -> float:
+    return round(total_minutes / session_count, 2) if session_count else 0
 
 
 def projects_tables(
-    projects_data: Dict, show_descriptions: bool = False
+    projects: List[Dict], show_descriptions: bool = False
 ) -> List[Table]:
     """Create Rich tables for projects grouped by status.
 
     Returns a list of Table objects that can be printed directly.
     """
-    projects = projects_data.get("projects", {})
     tables = []
-
-    if not any(projects.values()):
-        return tables
-
     status_order = ["active", "paused", "complete", "archived"]
     status_styles = {
         "active": "autumn.status.active",
@@ -273,7 +167,7 @@ def projects_tables(
     }
 
     for status_key in status_order:
-        proj_list = projects.get(status_key, [])
+        proj_list = [proj for proj in projects if proj.get("status") == status_key]
         if not proj_list:
             continue
 
@@ -303,107 +197,58 @@ def projects_tables(
         table.add_column("Tags", style="autumn.note", overflow="fold", max_width=20)
 
         for proj in proj_list:
-            if isinstance(proj, str):
-                # Compact format - just project name
-                table.add_row(
-                    f"[autumn.project]{proj}[/]", "-", "-", "-", "-", "-", "-", "-"
-                )
+            name = proj.get("name", "")
+            desc = proj.get("description", "")
+            total_time = proj.get("total_minutes") or 0
+            start_date = proj.get("start_date", "")
+            last_updated = proj.get("last_activity")
+            session_count = proj.get("session_count") or 0
+            avg_session = average_session_minutes(total_time, session_count)
+            context = (proj.get("context") or {}).get("name")
+            tags = [tag["name"] for tag in proj.get("tags") or []]
+
+            # Format name cell with description if requested
+            if show_descriptions and desc:
+                name_text = Text(name, style="autumn.project")
+                desc_md = Markdown(desc, style="autumn.description")
+                name_cell = Group(name_text, desc_md)
             else:
-                # Full format with metadata
-                name = proj.get("name", "")
-                desc = proj.get("description", "")
-                total_time = proj.get("total_time", 0)
-                start_date = proj.get("start_date", "")
-                last_updated = proj.get("last_updated", "")
-                session_count = proj.get("session_count", 0)
-                avg_session = proj.get("avg_session_duration", 0)
-                context = proj.get("context", "") or ""
-                tags = proj.get("tags", []) or []
+                name_cell = f"[autumn.project]{name}[/]"
 
-                # Format name cell with description if requested
-                if show_descriptions and desc:
-                    name_text = Text(name, style="autumn.project")
-                    desc_md = Markdown(desc, style="autumn.description")
-                    name_cell = Group(name_text, desc_md)
-                else:
-                    name_cell = f"[autumn.project]{name}[/]"
+            # Format the total time
+            total_str = (
+                format_duration_minutes(float(total_time)) if total_time else "0m"
+            )
 
-                # Format the total time
-                total_str = (
-                    format_duration_minutes(float(total_time)) if total_time else "0m"
-                )
+            # Format session count
+            sessions_str = str(session_count) if session_count else "0"
 
-                # Format session count
-                sessions_str = str(session_count) if session_count else "0"
+            # Format average session duration
+            avg_str = (
+                format_duration_minutes(float(avg_session)) if avg_session else "-"
+            )
 
-                # Format average session duration
-                avg_str = (
-                    format_duration_minutes(float(avg_session)) if avg_session else "-"
-                )
+            # Format dates
+            start_str = format_day_date(start_date) if start_date else "-"
+            last_str = format_day_date(last_updated) if last_updated else "-"
 
-                # Format dates
-                start_str = format_day_date(start_date) if start_date else "-"
-                last_str = format_day_date(last_updated) if last_updated else "-"
+            # Format tags
+            tags_str = ", ".join(tags) if tags else "-"
 
-                # Format tags
-                tags_str = ", ".join(tags) if tags else "-"
-
-                table.add_row(
-                    name_cell,
-                    total_str,
-                    start_str,
-                    last_str,
-                    sessions_str,
-                    avg_str,
-                    context or "-",
-                    tags_str,
-                )
+            table.add_row(
+                name_cell,
+                total_str,
+                start_str,
+                last_str,
+                sessions_str,
+                avg_str,
+                context or "-",
+                tags_str,
+            )
 
         tables.append(table)
 
     return tables
-
-
-def format_projects_table(projects_data: Dict) -> str:
-    """Format projects grouped data as a string (backwards compatible).
-
-    For direct Rich console output, use projects_tables() instead.
-    """
-    tables = projects_tables(projects_data)
-
-    if not tables:
-        return "No projects found."
-
-    output_parts = []
-    for table in tables:
-        with console.capture() as capture:
-            console.print(table)
-            console.print()
-        output_parts.append(capture.get())
-
-    return "".join(output_parts).rstrip()
-
-
-def format_totals_table(totals_data: Dict) -> str:
-    """Format project/subproject totals as a table."""
-    from tabulate import tabulate
-
-    project = totals_data.get("project", "")
-    total = totals_data.get("total") or totals_data.get("total_minutes", 0)
-    subs = totals_data.get("subs") or totals_data.get("subprojects", [])
-
-    headers = ["Project/Subproject", "Total Time"]
-    rows = [[project, format_duration_minutes(total)]]
-
-    for sub in subs:
-        if isinstance(sub, list):
-            name, minutes = sub
-        else:
-            name = sub.get("name", "")
-            minutes = sub.get("total_minutes", 0)
-        rows.append([f"  └─ {name}", format_duration_minutes(minutes)])
-
-    return tabulate(rows, headers=headers, tablefmt="grid")
 
 
 def _format_duration_short(minutes: float) -> str:
@@ -418,15 +263,14 @@ def _format_duration_short(minutes: float) -> str:
 
 
 def contexts_table(
-    contexts: List[Dict[str, Any]], show_description: bool = False
+    contexts: List[Dict[str, Any]], show_description: bool = False, *, compact: bool = False
 ) -> Table:
     """Render a table of contexts with optional stats."""
     table = Table(show_header=True, header_style="autumn.title", padding=(0, 1))
     table.add_column("ID", style="autumn.id", no_wrap=True, justify="right")
     table.add_column("Name", style="autumn.project", no_wrap=True)
 
-    # Check if stats are available (non-compact response)
-    has_stats = contexts and contexts[0].get("project_count") is not None
+    has_stats = not compact and contexts and contexts[0].get("project_count", 0) is not None
 
     if has_stats:
         table.add_column("Projects", justify="right")
@@ -452,21 +296,20 @@ def contexts_table(
             ])
 
         if show_description:
-            row.append(c.get("description", "") or "")
+            row.append("" if compact else c.get("description") or "")
 
         table.add_row(*row)
 
     return table
 
 
-def tags_table(tags: List[Dict[str, Any]], show_color: bool = False) -> Table:
+def tags_table(tags: List[Dict[str, Any]], show_color: bool = False, *, compact: bool = False) -> Table:
     """Render a table of tags with optional stats."""
     table = Table(show_header=True, header_style="autumn.title", padding=(0, 1))
     table.add_column("ID", style="autumn.id", no_wrap=True, justify="right")
     table.add_column("Name", style="autumn.note", no_wrap=True)
 
-    # Check if stats are available (non-compact response)
-    has_stats = tags and tags[0].get("project_count") is not None
+    has_stats = not compact and tags and tags[0].get("project_count", 0) is not None
 
     if has_stats:
         table.add_column("Projects", justify="right")
@@ -492,7 +335,7 @@ def tags_table(tags: List[Dict[str, Any]], show_color: bool = False) -> Table:
             ])
 
         if show_color:
-            row.append(t.get("color", "") or "")
+            row.append("" if compact else t.get("color") or "")
 
         table.add_row(*row)
 
@@ -500,7 +343,7 @@ def tags_table(tags: List[Dict[str, Any]], show_color: bool = False) -> Table:
 
 
 def subprojects_table(
-    project_name: str, subprojects: List[Any], show_descriptions: bool = False
+    project_name: str, subprojects: List[Dict], show_descriptions: bool = False
 ) -> Table:
     """Create a Rich table for subprojects of a specific project."""
     table = Table(
@@ -527,35 +370,42 @@ def subprojects_table(
         return table
 
     for sub in subprojects:
-        if isinstance(sub, str):
-            # Simple list from compact response
-            table.add_row(f"[autumn.subproject]{sub}[/]", "-", "-", "-")
+        name = sub.get("name") or ""
+        if sub.get("completed_at"):
+            name += " (done)"
+        desc = sub.get("description") or ""
+        total_time = sub.get("total_minutes") or 0
+        last_active = sub.get("last_activity")
+        session_count = sub.get("session_count") or 0
+
+        # Format name cell with description if requested
+        if show_descriptions and desc:
+            name_text = Text(name, style="autumn.subproject")
+            desc_md = Markdown(desc, style="autumn.description")
+            name_cell = Group(name_text, desc_md)
         else:
-            # Full DRF serializer format
-            name = sub.get("name") or sub.get("p") or ""
-            if sub.get("completed_at"):
-                name += " (done)"
-            desc = sub.get("description") or ""
-            # API returns total_minutes now, fallback to total_time for backwards compat
-            total_time = sub.get("total_minutes") or sub.get("total_time") or sub.get("dur") or 0
-            last_active = sub.get("last_updated") or sub.get("last_active") or ""
-            # session_count now comes from API directly
-            session_count = sub.get("session_count")
+            name_cell = f"[autumn.subproject]{name}[/]"
 
-            # Format name cell with description if requested
-            if show_descriptions and desc:
-                name_text = Text(name, style="autumn.subproject")
-                desc_md = Markdown(desc, style="autumn.description")
-                name_cell = Group(name_text, desc_md)
-            else:
-                name_cell = f"[autumn.subproject]{name}[/]"
+        total_str = (
+            format_duration_minutes(float(total_time)) if total_time else "0m"
+        )
+        last_str = format_day_date(last_active) if last_active else "-"
+        sessions_str = str(session_count) if session_count is not None else "-"
 
-            total_str = (
-                format_duration_minutes(float(total_time)) if total_time else "0m"
-            )
-            last_str = format_day_date(last_active) if last_active else "-"
-            sessions_str = str(session_count) if session_count is not None else "-"
-
-            table.add_row(name_cell, total_str, last_str, sessions_str)
+        table.add_row(name_cell, total_str, last_str, sessions_str)
 
     return table
+
+
+def subproject_tally_rows(entries: List[Dict]) -> List[Dict]:
+    """Fold residual time into one 'no subproject' row at the end."""
+    rows = []
+    residual = 0
+    for entry in entries:
+        if entry.get("kind") == "residual" or entry.get("name") is None:
+            residual += entry.get("total_minutes") or 0
+        else:
+            rows.append(entry)
+    if residual:
+        rows.append({"name": "no subproject", "total_minutes": residual})
+    return rows

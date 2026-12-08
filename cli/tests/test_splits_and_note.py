@@ -65,7 +65,7 @@ def test_parse_split_rejects_total_over_100():
 
 class _ResolutionClient:
     def list_subprojects(self, project):
-        return {"subprojects": [{"name": "api"}, {"name": "frontend"}]}
+        return [{"name": "api"}, {"name": "frontend"}]
 
     def resolve_subproject_allocations(self, project, allocations):
         ids = {"api": 31, "frontend": 32}
@@ -135,19 +135,11 @@ def test_stop_track_and_edit_allocation_payloads_replace_subproject_ids(monkeypa
 
 def test_non_even_rendering_shows_percentages_and_even_stays_plain():
     non_even = {
-        "subs": ["api", "frontend"],
-        "subproject_allocations": [
-            {"name": "api", "allocation_bp": 6000},
-            {"name": "frontend", "allocation_bp": 4000},
-        ],
-    }
+                   'subproject_allocations': [{'name': 'api', 'allocation_bp': 6000}, {'name': 'frontend', 'allocation_bp': 4000}],
+               }
     even = {
-        "subs": ["api", "frontend"],
-        "subproject_allocations": [
-            {"name": "api", "allocation_bp": 5000},
-            {"name": "frontend", "allocation_bp": 5000},
-        ],
-    }
+               'subproject_allocations': [{'name': 'api', 'allocation_bp': 5000}, {'name': 'frontend', 'allocation_bp': 5000}],
+           }
     assert "api 60%" in format_subprojects_bracketed(non_even)
     assert "·" in format_subprojects_bracketed(non_even)
     assert format_subprojects_bracketed(even) == (
@@ -166,7 +158,7 @@ def test_update_timer_note_patches_active_timer_with_if_match(monkeypatch):
         json={"note": "updated"},
         headers={"If-Match": "4"},
     )
-    assert result["session"]["note"] == "updated"
+    assert result["note"] == "updated"
 
 
 def test_note_composition_append_replace_and_no_stamp():
@@ -199,29 +191,22 @@ class _NoteClient:
     def get_timer_status(self, session_id=None, project=None):
         type(self).fetches += 1
         note_text = "old" if type(self).fetches == 1 else "old from server"
-        return {
-            "ok": True,
-            "active": 1,
-            "sessions": [
-                {
-                    "id": 21,
-                    "version": 4 + type(self).fetches,
-                    "p": "Deep Work",
-                    "start": "2026-07-18T10:00:00+00:00",
-                    "note": note_text,
-                }
-            ],
-        }
+        return [
+            {
+                'id': 21,
+                'version': 4 + type(self).fetches,
+                'project': {'name': 'Deep Work'},
+                'start': '2026-07-18T10:00:00+00:00',
+                'note': note_text,
+            }
+        ]
 
     def update_timer_note(self, session_id, new_note, version):
         type(self).calls.append((session_id, new_note, version))
         if type(self).conflict_once:
             type(self).conflict_once = False
             raise APIError("conflict", code="version_conflict")
-        return {
-            "ok": True,
-            "session": {"id": session_id, "p": "Deep Work", "note": new_note},
-        }
+        return {'id': session_id, 'project': {'name': 'Deep Work'}, 'note': new_note}
 
 
 def _reset_note_client():
@@ -276,7 +261,7 @@ def test_note_no_active_timer_is_friendly(monkeypatch):
             pass
 
         def get_timer_status(self, session_id=None, project=None):
-            return {"ok": True, "active": 0, "sessions": []}
+            return []
 
     monkeypatch.setattr("autumn_cli.commands.note.APIClient", NoTimerClient)
     result = CliRunner().invoke(note, ["text"])
@@ -303,13 +288,10 @@ class _EditNoteClient:
     def edit_session(self, **kwargs):
         type(self).received = kwargs
         return {
-            "ok": True,
-            "session": {
-                "id": kwargs["session_id"],
-                "p": "Deep Work",
-                "elapsed": 60,
-            },
-        }
+                   'id': kwargs['session_id'],
+                   'project': {'name': 'Deep Work'},
+                   'duration_minutes': 60,
+               }
 
 
 def test_edit_help_describes_in_place_edits_and_note_append():
@@ -351,21 +333,17 @@ class _StopSplitClient:
         pass
 
     def get_timer_status(self, session_id=None, project=None):
-        return {
-            "ok": True,
-            "active": 1,
-            "sessions": [
-                {
-                    "id": 21,
-                    "p": "Deep Work",
-                    "subs": ["api", "frontend"],
-                    "start": "2026-07-18T10:00:00+00:00",
-                }
-            ],
-        }
+        return [
+            {
+                'id': 21,
+                'project': {'name': 'Deep Work'},
+                'subproject_allocations': [{'name': 'api'}, {'name': 'frontend'}],
+                'start': '2026-07-18T10:00:00+00:00',
+            }
+        ]
 
     def list_subprojects(self, project):
-        return {"subprojects": [{"name": "api"}, {"name": "frontend"}]}
+        return [{"name": "api"}, {"name": "frontend"}]
 
     def resolve_subproject_allocations(self, project, allocations):
         ids = {"api": 31, "frontend": 32}
@@ -373,19 +351,7 @@ class _StopSplitClient:
 
     def stop_timer(self, session_id=None, project=None, note=None, allocations=None):
         type(self).received = allocations
-        return {
-            "ok": True,
-            "duration": 60,
-            "session": {
-                "id": 21,
-                "p": "Deep Work",
-                "subs": ["api", "frontend"],
-                "subproject_allocations": [
-                    {"name": "api", "allocation_bp": 6000},
-                    {"name": "frontend", "allocation_bp": 4000},
-                ],
-            },
-        }
+        return {'id': 21, 'project': {'name': 'Deep Work'}, 'subproject_allocations': [{'name': 'api', 'allocation_bp': 6000}, {'name': 'frontend', 'allocation_bp': 4000}], 'duration_minutes': 60}
 
 
 def test_cli_stop_split_happy_path(monkeypatch):

@@ -45,7 +45,7 @@ def test_auth_switch_changes_active_account(tmp_path, monkeypatch):
 
     class _FakeClient:
         def get_cached_me(self, ttl_seconds=0, refresh=True):
-            return {"user": {"username": "bob"}}
+            return {"username": "bob"}
 
     monkeypatch.setattr("autumn_cli.cli.APIClient", _FakeClient)
 
@@ -87,7 +87,7 @@ def test_auth_status_counts_legacy_single_account_config(tmp_path, monkeypatch):
 
     class _FakeClient:
         def get_timer_status(self):
-            return {"ok": True}
+            return []
 
     monkeypatch.setattr("autumn_cli.cli.APIClient", _FakeClient)
 

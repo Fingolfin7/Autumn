@@ -5,37 +5,9 @@ from __future__ import annotations
 from typing import Any, Callable, Optional
 
 
-def _session_is_active(status: Any, session_id: Optional[int]) -> Optional[bool]:
-    """Read an active flag from either supported timer-status response shape.
-
-    ``None`` means the response could not be interpreted; callers should avoid
-    turning an uncertain network response into a stop request.
-    """
-    if not isinstance(status, dict) or not status.get("ok"):
-        return False
-
-    session = status.get("session")
-    if isinstance(session, dict):
-        if "active" in session:
-            return bool(session.get("active"))
-        return session.get("end") in (None, "")
-
-    sessions = status.get("sessions")
-    if isinstance(sessions, list):
-        for session in sessions:
-            if not isinstance(session, dict):
-                continue
-            try:
-                if session_id is not None and int(session.get("id")) != int(session_id):
-                    continue
-            except (TypeError, ValueError):
-                continue
-            return bool(session.get("active", session.get("end") in (None, "")))
-        return False
-
-    if "active" in status:
-        return bool(status.get("active"))
-    return None
+def session_is_active(timers: list[dict], session_id: int) -> bool:
+    """Check whether the requested session is among the running timers."""
+    return any(timer.get("id") == session_id and timer.get("active") for timer in timers)
 
 
 def session_still_active_after_auto_stop(
@@ -58,7 +30,7 @@ def session_still_active_after_auto_stop(
     last_known_active = False
     for attempt in range(attempts):
         try:
-            active = _session_is_active(
+            active = session_is_active(
                 client.get_timer_status(session_id=session_id), session_id
             )
         except Exception:

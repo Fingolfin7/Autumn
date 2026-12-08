@@ -24,7 +24,7 @@ class _SubprojectsSearchListClient:
         pass
 
     def get_discovery_projects(self, ttl_seconds=300, refresh=False):
-        return {"projects": [{"name": "First Ascent", "status": "active"}]}
+        return [{"name": "First Ascent", "status": "active"}]
 
     def search_subprojects(self, project, search_term):
         return [{"name": "Meals", "description": "Meal prep"}]

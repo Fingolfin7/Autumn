@@ -209,39 +209,27 @@ def chart(
 
         # ===== PIE / BAR charts =====
         if type in ("pie", "bar"):
+            data = client.list_tallies(
+                "subproject" if resolved_project else "project",
+                project=resolved_project,
+                start_date=start_date,
+                end_date=end_date,
+                context=resolved_context,
+                tags=resolved_tags,
+                **search_kwargs,
+            )
             if resolved_project:
-                data = client.tally_by_subprojects(
-                    resolved_project,
-                    start_date,
-                    end_date,
-                    context=resolved_context,
-                    tags=resolved_tags,
-                    **search_kwargs,
-                )
-                title = (
-                    f"Time Distribution: {resolved_project} (Subprojects)"
-                    if type == "pie"
-                    else f"Time Totals: {resolved_project} (Subprojects)"
-                )
+                from ..utils.formatters import subproject_tally_rows
+
+                data = subproject_tally_rows(data)
+                subject = f"{resolved_project} (Subprojects)"
             else:
-                data = client.tally_by_sessions(
-                    project_name=None,
-                    start_date=start_date,
-                    end_date=end_date,
-                    context=resolved_context,
-                    tags=resolved_tags,
-                    **search_kwargs,
-                )
-                title = (
-                    "Time Distribution: All Projects"
-                    if type == "pie"
-                    else "Time Totals: All Projects"
-                )
+                subject = "All Projects"
 
             if type == "pie":
-                render_pie_chart(data, title=title, save_path=save_path)
+                render_pie_chart(data, title=f"Time Distribution: {subject}", save_path=save_path)
             else:
-                render_bar_chart(data, title=title, save_path=save_path)
+                render_bar_chart(data, title=f"Time Totals: {subject}", save_path=save_path)
 
         # ===== Heatmap (aggregated by the server) =====
         elif type == "heatmap":
@@ -336,13 +324,14 @@ def chart(
 
         # ===== Status chart =====
         elif type == "status":
-            status_data = client.tally_by_status(context=resolved_context, **search_kwargs)
+            status_data = client.list_tallies("status", context=resolved_context, **search_kwargs)
             title = "Time by Project Status"
             render_status_chart(status_data, title=title, save_path=save_path)
 
         # ===== Context chart =====
         elif type == "context":
-            context_data = client.tally_by_context(
+            context_data = client.list_tallies(
+                "context",
                 start_date=start_date,
                 end_date=end_date,
                 **search_kwargs,
@@ -352,16 +341,20 @@ def chart(
 
         # ===== Radar chart =====
         elif type == "radar":
-            projects_data = client.get_projects_with_stats(
-                context=resolved_context,
-                tags=resolved_tags,
-            )
+            projects_data = client.list_projects(context=resolved_context, tags=resolved_tags)
+            subproject_counts = {}
+            for project in projects_data:
+                project_id = project.get("id")
+                count = project.get("subproject_count")
+                if count is None and project_id is not None:
+                    count = len(client.list_subprojects_by_project_id(project_id))
+                subproject_counts[project_id] = int(count or 0)
             title = "Project Comparison (Radar)"
-            render_radar_chart(projects_data, title=title, save_path=save_path)
+            render_radar_chart(projects_data, subproject_counts, title=title, save_path=save_path)
 
         # ===== Tag bubble chart =====
         elif type == "bubble":
-            tag_data = client.tally_by_tags(**search_kwargs)
+            tag_data = client.list_tallies("tag", **search_kwargs)
             title = "Tags Overview"
             render_tag_bubble_chart(tag_data, title=title, save_path=save_path)
 

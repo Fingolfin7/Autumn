@@ -148,3 +148,16 @@ def test_legacy_cache_and_aliases_migrate_into_active_account_scope(tmp_path, mo
     cfg.clear_account_cache("meta_cache")
     stored_after_clear = cfg.load_config()
     assert "account_caches" not in stored_after_clear or "meta_cache" not in stored_after_clear["account_caches"].get("alice", {})
+
+
+def test_load_config_returns_dict_on_non_dict_yaml(monkeypatch, tmp_path):
+    # simulate a config file whose YAML root is a list
+    p = tmp_path / "config.yaml"
+    p.write_text("- not: a-dict\n")
+
+    monkeypatch.setattr(cfg, "CONFIG_FILE", p)
+    monkeypatch.setattr(cfg, "CONFIG_DIR", tmp_path)
+
+    loaded = cfg.load_config()
+    assert isinstance(loaded, dict)
+    assert loaded == {}

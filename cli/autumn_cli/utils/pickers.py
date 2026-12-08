@@ -184,8 +184,7 @@ def pick_project(
                   None = all statuses. E.g., ["active", "paused"]
     """
     # Get all projects
-    projects_meta = client.get_discovery_projects()
-    all_projects_data = projects_meta.get("projects", [])
+    all_projects_data = client.get_discovery_projects()
 
     # Filter by status if specified
     if statuses:
@@ -201,7 +200,9 @@ def pick_project(
     # Get recent projects from activity
     recent = []
     try:
-        activity = client.get_recent_activity_snippet(ttl_seconds=600)
+        from .recent_activity_cache import get_recent_activity_snippet
+
+        activity = get_recent_activity_snippet(client)
         # Collect recent project names
         if activity.get("last_project"):
             recent.append(activity["last_project"])
@@ -228,18 +229,8 @@ def pick_subproject(
 ) -> Optional[str]:
     """Pick a subproject for a given project."""
     try:
-        result = client.list_subprojects(project, compact=True)
-        subs = result.get("subprojects", []) if isinstance(result, dict) else result
-
-        # Handle both string list and dict list
-        names = []
-        for sub in subs:
-            if isinstance(sub, str):
-                names.append(sub)
-            elif isinstance(sub, dict):
-                name = sub.get("name")
-                if name:
-                    names.append(name)
+        subs = client.list_subprojects(project)
+        names = [sub["name"] for sub in subs if sub.get("name")]
 
         if not names:
             return None

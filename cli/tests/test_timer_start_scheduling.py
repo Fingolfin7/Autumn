@@ -10,18 +10,18 @@ class _FakeClient:
         self._checks = 0
 
     def start_timer(self, project, subprojects, note, stop_after=None):
-        return {"ok": True, "session": {"id": 123, "note": note, "subs": subprojects or []}}
+        return {'id': 123, 'note': note, 'subproject_allocations': [{'name': name} for name in subprojects or []]}
 
     def get_timer_status(self, session_id=None, project=None):
         self._checks += 1
         # Default: always active
-        return {"ok": True, "session": {"id": 123, "active": True, "end": None, "elapsed": 1}}
+        return [{'id': 123, 'active': True, 'end': None, 'elapsed_minutes': 1}]
 
     def get_discovery_projects(self, ttl_seconds=300, refresh=False):
-        return {"projects": [{"name": "MyProj", "status": "active"}], "cached": True}
+        return [{"name": "MyProj", "status": "active"}]
 
-    def list_subprojects(self, project, compact=True):
-        return {"subprojects": []}
+    def list_subprojects(self, project):
+        return []
 
 
 def test_start_with_for_sleeps(monkeypatch):
@@ -57,13 +57,13 @@ def test_start_for_sends_server_stop_after_and_does_not_stop_inactive_timer(monk
     class _Client(_FakeClient):
         def start_timer(self, project, subprojects, note, stop_after=None):
             calls["stop_after"] = stop_after
-            return {"ok": True, "session": {"id": 123, "note": note, "subs": []}}
+            return {'id': 123, 'note': note, 'subproject_allocations': []}
 
         def stop_timer(self, session_id=None, project=None, note=None):
             calls["stop"] += 1
 
         def get_timer_status(self, session_id=None, project=None):
-            return {"ok": True, "session": {"id": 123, "active": False}}
+            return []
 
     monkeypatch.setattr("autumn_cli.commands.timer.APIClient", _Client)
 
@@ -121,8 +121,8 @@ def test_start_reminders_stop_when_session_stops_foreground(monkeypatch):
         def get_timer_status(self, session_id=None, project=None):
             self._checks += 1
             if self._checks == 1:
-                return {"ok": True, "session": {"id": 123, "active": True, "end": None, "elapsed": 1}}
-            return {"ok": True, "session": {"id": 123, "active": False, "end": "2026-01-13T00:00:00Z"}}
+                return [{'id': 123, 'active': True, 'end': None, 'elapsed_minutes': 1}]
+            return []
 
     monkeypatch.setattr("autumn_cli.commands.timer.APIClient", _Client)
 

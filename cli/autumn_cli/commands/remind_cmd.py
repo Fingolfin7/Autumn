@@ -12,6 +12,7 @@ import click
 from typing import Optional
 
 from ..utils.console import console
+from ..utils.formatters import session_project_name
 from ..utils.duration_parse import parse_duration_to_seconds
 from ..utils.datetime_parse import parse_user_datetime
 from ..utils.notify import send_notification
@@ -207,29 +208,8 @@ def remind_session(
         raise click.UsageError("Must specify --in, --every, or --at")
 
     client = APIClient()
-    st = client.get_timer_status(session_id=session_id)
-    if not st.get("ok"):
-        console.print(f"[autumn.err]Error:[/] {st.get('error', 'Unknown error')}")
-        raise click.Abort()
-
-    # Verify session exists/active
-    # Actually, we can attach to stopped sessions? No, reminders stop when session stops.
-    # So we should verify it's active.
-    # The response shape: { "ok": true, "session": { ... } } or { "ok": true, "sessions": [...] }
-    # Let's try to get project name for the reminder label.
-    project_name = "Unknown"
-
-    one = st.get("session")
-    if isinstance(one, dict):
-        project_name = one.get("p") or one.get("project") or "Unknown"
-    else:
-        # Fallback if multiple sessions returned or ambiguous
-        sessions = st.get("sessions")
-        if sessions and isinstance(sessions, list):
-            for s in sessions:
-                if int(s.get("id")) == int(session_id):
-                    project_name = s.get("p") or s.get("project")
-                    break
+    timers = client.get_timer_status(session_id=session_id)
+    project_name = session_project_name(timers[0]) if timers else "Unknown"
 
     # Handle remind_at logic here too
     if remind_at:

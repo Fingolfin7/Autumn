@@ -447,41 +447,6 @@ class APIClient:
             parts.append(text if field == "non_field_errors" else f"{field}: {text}")
         return f"({'; '.join(parts)})"
 
-    def _delete_no_content(self, endpoint: str, *, data: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        """Delete an endpoint which normally returns HTTP 204 No Content."""
-        url = f"{self.base_url}{endpoint}"
-        response = None
-        try:
-            response = self._http(
-                "DELETE",
-                url,
-                retry_safe=True,
-                headers=self._headers(),
-                json=data,
-                timeout=30,
-                verify=self._verify,
-            )
-            response.raise_for_status()
-            if response.status_code == 204 or not response.content:
-                return {"ok": True}
-            try:
-                return response.json()
-            except (json.JSONDecodeError, ValueError):
-                raise APIError(
-                    "Invalid response from server: expected JSON data."
-                ) from None
-        except requests.exceptions.HTTPError as e:
-            try:
-                error_data = response.json() if response is not None else {}
-                error_msg = self._error_detail(error_data, str(e))
-                raise APIError(f"API error: {error_msg}")
-            except APIError:
-                raise
-            except (json.JSONDecodeError, ValueError, KeyError):
-                raise APIError(f"API error: {e}")
-        except requests.exceptions.RequestException as e:
-            raise self._network_error(e, url) from None
-
     def get_token_with_password(self, username_or_email: str, password: str) -> str:
         """Fetch an auth token using username/email + password.
 
@@ -518,232 +483,28 @@ class APIClient:
         return token
 
     def get_me(self) -> Dict[str, Any]:
-        """Get the authenticated user's identity in the legacy v1 shape."""
-        result = self._request("GET", "/api/v2/me/")
-        user = result.get("user") or {}
-        return {
-            "ok": True,
-            "id": user.get("id"),
-            "username": user.get("username"),
-            "email": user.get("email", ""),
-            # v2 does not expose name fields; keep the stable legacy keys so
-            # cached-user and account consumers need no special casing.
-            "first_name": "",
-            "last_name": "",
-            "timezone": user.get("timezone"),
-        }
+        """Get the authenticated user's v2 identity response."""
+        return self._request("GET", "/api/v2/me/")
 
     def get_cached_me(
         self, *, ttl_seconds: int = 3600, refresh: bool = False
     ) -> Dict[str, Any]:
-        """Get cached v2 identity data for legacy greeting consumers."""
+        """Get the v2 user resource, using the local identity cache."""
         from .utils.user_cache import load_cached_user, save_cached_user
 
         if not refresh:
             snap = load_cached_user(ttl_seconds=ttl_seconds)
             if snap is not None:
-                return {"user": snap.user, "cached": True}
+                return snap.user
 
-        me = self.get_me()
-        user = {
-            "id": me.get("id"),
-            "username": me.get("username"),
-            "email": me.get("email"),
-            "first_name": me.get("first_name", ""),
-            "last_name": me.get("last_name", ""),
-        }
+        user = self.get_me().get("user") or {}
         try:
             save_cached_user(user)
         except (OSError, IOError):
             pass
-        return {"user": user, "cached": False}
-
-    def get_recent_activity_snippet(
-        self,
-        *,
-        ttl_seconds: int = 600,
-        refresh: bool = False,
-        lookback_days: int = 14,
-        max_sessions: int = 50,
-    ) -> Dict[str, Any]:
-        """Get a small recent-activity summary for greetings.
-
-        Returns a dict like:
-          {
-            "last_project": str|None,
-            "last_end": iso str|None,
-            "last_session_minutes": float|None,  # duration of last session
-            "today_project": str|None,  # last from today if any
-            "most_frequent_project": str|None,  # most sessions in lookback
-            "streak_days": int,  # consecutive days with sessions
-          }
-
-        Cached to avoid frequent API calls.
-        """
-        from .utils.recent_activity_cache import (
-            load_cached_activity,
-            save_cached_activity,
-        )
-
-        if not refresh:
-            snap = load_cached_activity(ttl_seconds=ttl_seconds)
-            if snap is not None:
-                return {**snap.info, "cached": True}
-
-        # Pull recent sessions (saved) via search endpoint.
-        from datetime import date, timedelta
-        from collections import Counter
-
-        start_date = (date.today() - timedelta(days=lookback_days)).strftime("%Y-%m-%d")
-        result = self.search_sessions(
-            start_date=start_date,
-            end_date=None,
-            active=False,
-            limit=max_sessions,
-            offset=0,
-        )
-        sessions = result.get("sessions", [])
-
-        last_project = None
-        last_end = None
-        last_session_minutes = None
-        today_project = None
-        project_counts = Counter()
-        session_dates = set()
-
-        today_str = date.today().strftime("%Y-%m-%d")
-
-        for s in sessions:
-            p = s.get("p") or s.get("project")
-            end = s.get("end") or s.get("end_time")
-            dur = s.get("dur") or s.get("duration_minutes")
-
-            if p:
-                project_counts[p] += 1
-
-            # Track session dates for streak
-            if end:
-                try:
-                    end_date_only = end.split("T")[0]
-                    session_dates.add(end_date_only)
-                except (AttributeError, IndexError):
-                    pass
-
-            # Overall last
-            if last_end is None and end:
-                last_end = end
-                last_project = p
-                # Capture the last session's duration
-                try:
-                    last_session_minutes = float(dur) if dur is not None else None
-                except (ValueError, TypeError):
-                    last_session_minutes = None
-
-            # Today's last
-            if today_project is None and end and end.startswith(today_str):
-                today_project = p
-
-        # Most frequent project
-        most_frequent_project = (
-            project_counts.most_common(1)[0][0] if project_counts else None
-        )
-
-        # Calculate streak (consecutive days up to today)
-        streak_days = 0
-        check_date = date.today()
-        while True:
-            check_str = check_date.strftime("%Y-%m-%d")
-            if check_str in session_dates:
-                streak_days += 1
-                check_date -= timedelta(days=1)
-            else:
-                break
-
-        info = {
-            "last_project": last_project,
-            "last_end": last_end,
-            "last_session_minutes": last_session_minutes,
-            "today_project": today_project,
-            "most_frequent_project": most_frequent_project,
-            "streak_days": streak_days,
-        }
-
-        try:
-            save_cached_activity(info)
-        except (OSError, IOError):
-            pass
-
-        return {**info, "cached": False}
+        return user
 
     # Timer endpoints
-
-    @staticmethod
-    def _session_v2_to_compact(resource: Dict[str, Any]) -> Dict[str, Any]:
-        """Translate one v2 session resource to the v1 compact session shape."""
-        project = resource.get("project") or {}
-        allocations = resource.get("subproject_allocations") or []
-        active = bool(resource.get("active"))
-        elapsed = (
-            resource.get("elapsed_minutes")
-            if active
-            else resource.get("duration_minutes")
-        )
-        compact_allocations = [
-            {
-                "subproject_id": allocation.get("subproject_id"),
-                "name": allocation.get("name"),
-                "allocation_bp": allocation.get("allocation_bp"),
-            }
-            for allocation in allocations
-            if isinstance(allocation, dict)
-        ]
-        return {
-            "id": resource.get("id"),
-            "version": resource.get("version"),
-            "p": project.get("name"),
-            "pid": project.get("id"),
-            "subs": [allocation.get("name") for allocation in compact_allocations],
-            "subproject_allocations": compact_allocations,
-            "start": resource.get("start"),
-            "end": resource.get("end"),
-            "stop_at": resource.get("auto_stop_at"),
-            "active": active,
-            "elapsed": elapsed,
-            "note": resource.get("note"),
-        }
-
-    @staticmethod
-    def _session_v2_to_legacy(resource: Dict[str, Any]) -> Dict[str, Any]:
-        """Translate one v2 session resource to the v1 full session shape."""
-        project = resource.get("project") or {}
-        allocations = resource.get("subproject_allocations") or []
-        duration = resource.get("duration_minutes")
-        if resource.get("active"):
-            duration = resource.get("elapsed_minutes")
-        return {
-            "id": resource.get("id"),
-            "version": resource.get("version"),
-            "project": project.get("name"),
-            "subprojects": [
-                allocation.get("name")
-                for allocation in allocations
-                if isinstance(allocation, dict)
-            ],
-            "subproject_allocations": [
-                {
-                    "subproject_id": allocation.get("subproject_id"),
-                    "name": allocation.get("name"),
-                    "allocation_bp": allocation.get("allocation_bp"),
-                }
-                for allocation in allocations
-                if isinstance(allocation, dict)
-            ],
-            "start_time": resource.get("start"),
-            "end_time": resource.get("end"),
-            "duration_minutes": duration,
-            "note": resource.get("note"),
-            **({"match": resource["match"]} if resource.get("match") else {}),
-        }
 
     def _v2_read_filter_params(
         self,
@@ -759,7 +520,7 @@ class APIClient:
         related: bool = False,
         subprojects: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
-        """Translate the shared v1 read filters to v2 ID/date parameters."""
+        """Build ID and date filters for session queries."""
         params: Dict[str, Any] = {}
         if project:
             project_id = self._resolve_project_id(project)
@@ -834,7 +595,7 @@ class APIClient:
 
     @staticmethod
     def _to_utc_datetime(value: str) -> datetime:
-        """Parse a supported v1 datetime value and return its UTC instant."""
+        """Parse a supported CLI datetime value and return its UTC instant."""
         from .utils.datetime_parse import parse_user_datetime
 
         try:
@@ -1029,10 +790,9 @@ class APIClient:
             data["note"] = note
         if stop_after is not None:
             data["stop_after_minutes"] = stop_after
-        resource = self._request(
+        return self._request(
             "POST", "/api/v2/timers/", json=data, retry_safe=True
         )
-        return {"ok": True, "session": self._session_v2_to_compact(resource)}
 
     def stop_timer(
         self,
@@ -1049,19 +809,17 @@ class APIClient:
             data["note"] = note
         if allocations is not None:
             data["subproject_allocations"] = self._allocation_payload(allocations)
-        resource = self._request(
+        return self._request(
             "POST",
             f"/api/v2/timers/{target['id']}/stop/",
             json=data,
             retry_safe=True,
             headers={"If-Match": str(target["version"])},
         )
-        compact = self._session_v2_to_compact(resource)
-        return {"ok": True, "session": compact, "duration": compact["elapsed"]}
 
     def get_timer_status(
         self, session_id: Optional[int] = None, project: Optional[str] = None
-    ) -> Dict:
+    ) -> List[Dict]:
         """Get status of active timer(s)."""
         resources = self._active_timer_resources()
         if session_id is not None:
@@ -1075,22 +833,18 @@ class APIClient:
                 if ((resource.get("project") or {}).get("name") or "").casefold()
                 == project.casefold()
             ]
-        sessions = [
-            self._session_v2_to_compact(resource) for resource in resources
-        ]
-        return {"ok": True, "active": len(sessions), "sessions": sessions}
+        return resources
 
     def update_timer_note(
         self, session_id: int, note: str, version: int
     ) -> Dict:
         """Replace the note of an active timer using optimistic concurrency."""
-        resource = self._request(
+        return self._request(
             "PATCH",
             f"/api/v2/timers/{session_id}",
             json={"note": note},
             headers={"If-Match": str(version)},
         )
-        return {"ok": True, "session": self._session_v2_to_compact(resource)}
 
     def restart_timer(
         self, session_id: Optional[int] = None, project: Optional[str] = None
@@ -1098,15 +852,14 @@ class APIClient:
         """Restart a timer."""
         target = self._resolve_active_timer_target(session_id, project)
         data = {"start": datetime.now(timezone.utc).isoformat()}
-        resource = self._request(
+        return self._request(
             "POST",
             f"/api/v2/timers/{target['id']}/restart/",
             json=data,
             headers={"If-Match": str(target["version"])},
         )
-        return {"ok": True, "session": self._session_v2_to_compact(resource)}
 
-    def delete_timer(self, session_id: Optional[int] = None) -> Dict:
+    def delete_timer(self, session_id: Optional[int] = None) -> int:
         """Delete a timer."""
         resources = self._active_timer_resources()
         matches = [
@@ -1125,14 +878,13 @@ class APIClient:
         if headers is not None:
             request_kwargs["headers"] = headers
         self._request("DELETE", f"/api/v2/timers/{target_id}", **request_kwargs)
-        return {"ok": True, "deleted": target_id}
+        return target_id
 
     # Session endpoints
 
     def get_session(self, session_id: int) -> Dict:
-        """Get one session in the compact CLI shape."""
-        resource = self._request("GET", f"/api/v2/sessions/{session_id}")
-        return {"ok": True, "session": self._session_v2_to_compact(resource)}
+        """Get one session by ID."""
+        return self._request("GET", f"/api/v2/sessions/{session_id}")
 
     def log_activity(
         self,
@@ -1146,12 +898,12 @@ class APIClient:
         search: Optional[str] = None,
         related: bool = False,
         subprojects: Optional[List[str]] = None,
-    ) -> Dict:
+    ) -> List[Dict]:
         """Get activity logs.
 
         With ``search`` the server orders rows by relevance (direct matches
         newest first, then related matches best first) and labels each row's
-        ``match``; ``related_status`` reports whether related matching ran.
+        ``match``.
         """
         if period and not start_date and not end_date:
             from .utils.periods import period_to_dates
@@ -1168,12 +920,7 @@ class APIClient:
             related=related,
             subprojects=subprojects,
         )
-        resources = self._all_v2_session_resources(params)
-        logs = [self._session_v2_to_legacy(resource) for resource in resources]
-        result: Dict[str, Any] = {"count": len(logs), "logs": logs}
-        if search and related:
-            result["related_status"] = self.related_search_status()
-        return result
+        return self._all_v2_session_resources(params)
 
     def search_sessions(
         self,
@@ -1191,7 +938,7 @@ class APIClient:
         related: bool = False,
         ordering: Optional[str] = None,
         subprojects: Optional[List[str]] = None,
-    ) -> Dict:
+    ) -> List[Dict]:
         """Search sessions.
 
         ``search`` matches project names, subproject names and notes on the
@@ -1288,11 +1035,7 @@ class APIClient:
                 if isinstance(resource, dict)
             ]
 
-        sessions = [self._session_v2_to_legacy(resource) for resource in resources]
-        result: Dict[str, Any] = {"count": len(sessions), "sessions": sessions}
-        if search and related and not active:
-            result["related_status"] = self.related_search_status()
-        return result
+        return resources
 
     def track_session(
         self,
@@ -1326,86 +1069,11 @@ class APIClient:
             data["subproject_ids"] = subproject_ids
         if note:
             data["note"] = note
-        resource = self._request(
+        return self._request(
             "POST", "/api/v2/sessions/", json=data, retry_safe=True
         )
-        return {"ok": True, "session": self._session_v2_to_compact(resource)}
 
     # Project endpoints
-
-    @staticmethod
-    def _project_v2_to_legacy(resource: Dict[str, Any]) -> Dict[str, Any]:
-        """Translate one v2 project resource to the full legacy project shape."""
-        total_minutes = float(resource.get("total_minutes") or 0)
-        session_count = int(resource.get("session_count") or 0)
-        context = resource.get("context") or {}
-        tags = resource.get("tags") or []
-        return {
-            **{key: resource[key] for key in ("due_date", "estimate_minutes", "metric", "metric_summary") if key in resource},
-            "id": resource.get("id"),
-            "name": resource.get("name"),
-            "description": resource.get("description") or "",
-            "status": resource.get("status"),
-            "total_time": total_minutes,
-            "total_minutes": total_minutes,
-            "start_date": resource.get("start_date"),
-            "last_updated": resource.get("last_activity"),
-            "last_activity": resource.get("last_activity"),
-            "session_count": session_count,
-            "avg_session_duration": round(total_minutes / session_count, 2)
-            if session_count
-            else 0,
-            "context": context.get("name"),
-            "tags": [tag.get("name") for tag in tags if isinstance(tag, dict)],
-        }
-
-    @staticmethod
-    def _subproject_v2_to_legacy(
-        resource: Dict[str, Any], *, project_id: Optional[int] = None
-    ) -> Dict[str, Any]:
-        """Translate one v2 subproject resource to the legacy detail shape."""
-        total_minutes = float(resource.get("total_minutes") or 0)
-        session_count = int(resource.get("session_count") or 0)
-        return {
-            **({"completed_at": resource["completed_at"]} if "completed_at" in resource else {}),
-            "id": resource.get("id"),
-            "name": resource.get("name"),
-            "description": resource.get("description") or "",
-            "project_id": resource.get("project_id") or project_id,
-            "total_time": total_minutes,
-            "total_minutes": total_minutes,
-            "last_updated": resource.get("last_activity"),
-            "last_activity": resource.get("last_activity"),
-            "session_count": session_count,
-            "avg_session_duration": round(total_minutes / session_count, 2)
-            if session_count
-            else 0,
-        }
-
-    def _project_detail_v2_to_legacy(self, resource: Dict[str, Any]) -> Dict[str, Any]:
-        project = self._project_v2_to_legacy(resource)
-        project["subprojects"] = [
-            self._subproject_v2_to_legacy(
-                subproject, project_id=resource.get("id")
-            )
-            for subproject in resource.get("subprojects") or []
-            if isinstance(subproject, dict)
-        ]
-        return project
-
-    @staticmethod
-    def _days_since_project_activity(resource: Dict[str, Any]) -> int:
-        """Derive the non-negative v1 radar recency value from v2 dates."""
-        value = resource.get("last_activity") or resource.get("start_date")
-        if not value:
-            return 0
-        try:
-            parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-        except ValueError:
-            return 0
-        if parsed.tzinfo is None:
-            parsed = parsed.replace(tzinfo=timezone.utc)
-        return max(0, (datetime.now(timezone.utc).date() - parsed.date()).days)
 
     def _metadata_ids(
         self,
@@ -1413,7 +1081,7 @@ class APIClient:
         context: Optional[Any] = None,
         tags: Optional[List[Any]] = None,
     ) -> Tuple[Optional[int], Optional[List[int]]]:
-        """Resolve legacy context/tag names (or numeric strings) through cached metadata."""
+        """Resolve context/tag names (or numeric strings) through cached metadata."""
         context_id: Optional[int] = None
         tag_ids: Optional[List[int]] = None
         needs_context_lookup = context is not None and not str(context).isdigit()
@@ -1468,84 +1136,6 @@ class APIClient:
 
         return context_id, tag_ids
 
-    @staticmethod
-    def _parse_window_date(value: Optional[str]) -> Optional[datetime]:
-        if not value:
-            return None
-        for fmt in ("%Y-%m-%d", "%m-%d-%Y"):
-            try:
-                return datetime.strptime(value, fmt)
-            except ValueError:
-                continue
-        raise APIError(f"Unrecognized date: {value!r} (use YYYY-MM-DD)")
-
-    def _filter_project_window(
-        self,
-        resources: List[Dict[str, Any]],
-        start_date: Optional[str],
-        end_date: Optional[str],
-    ) -> List[Dict[str, Any]]:
-        """Replicate v1's project date-window semantics client-side.
-
-        v1 kept projects wholly contained in the window: start_date >= start
-        AND last activity <= end + 1 day. A project with no completed
-        sessions falls back to its start_date as its last activity.
-        """
-        start = self._parse_window_date(start_date)
-        end = self._parse_window_date(end_date)
-        if end is not None:
-            end = end + timedelta(days=1)
-
-        kept = []
-        for resource in resources:
-            project_start = self._parse_window_date(resource.get("start_date"))
-            last_activity = self._parse_window_date(
-                resource.get("last_activity") or resource.get("start_date")
-            )
-            if project_start is None:
-                continue
-            if start is not None and project_start < start:
-                continue
-            if end is not None and (last_activity is None or last_activity > end):
-                continue
-            kept.append(resource)
-        return kept
-
-    def list_projects_grouped(
-        self,
-        start_date: Optional[str] = None,
-        end_date: Optional[str] = None,
-        context: Optional[str] = None,
-        tags: Optional[List[str]] = None,
-        exclude: Optional[List[str]] = None,
-    ) -> Dict:
-        """List v2 projects rebuilt into the full legacy grouped shape."""
-        context_id, tag_ids = self._metadata_ids(context=context, tags=tags)
-        params: Dict[str, Any] = {}
-        if context_id is not None:
-            params["context_ids"] = str(context_id)
-        if tag_ids:
-            params["tag_ids"] = ",".join(str(tag_id) for tag_id in tag_ids)
-        if exclude:
-            excluded_ids = [self._resolve_project_id(name) for name in exclude]
-            params["exclude_project_ids"] = ",".join(
-                str(project_id) for project_id in excluded_ids
-            )
-
-        resources = self._v2_projects(params)
-        if start_date or end_date:
-            resources = self._filter_project_window(resources, start_date, end_date)
-        status_order = ("active", "paused", "complete", "archived")
-        grouped: Dict[str, List[Dict[str, Any]]] = {
-            status: [] for status in status_order
-        }
-        for resource in resources:
-            status = str(resource.get("status") or "")
-            grouped.setdefault(status, []).append(self._project_v2_to_legacy(resource))
-        summary = {status: len(projects) for status, projects in grouped.items()}
-        summary["total"] = len(resources)
-        return {"summary": summary, "projects": grouped}
-
     def create_project(
         self,
         name: str,
@@ -1568,8 +1158,8 @@ class APIClient:
         for key, value in (("due_date", due_date), ("estimate_minutes", estimate_minutes), ("metric", metric)):
             if value is not _UNSET:
                 data[key] = value
-        resource = self._request("POST", "/api/v2/projects/", json=data)
-        return self._project_v2_to_legacy(resource)
+        return self._request("POST", "/api/v2/projects/", json=data)
+
 
     def update_project_metadata(
         self,
@@ -1584,7 +1174,7 @@ class APIClient:
         estimate_minutes: Any = _UNSET,
         metric: Any = _UNSET,
     ) -> Dict:
-        """Update project fields through v2 and return the legacy wrapper."""
+        """Update project fields."""
         project_id = self._resolve_project_id(project)
         data: Dict[str, Any] = {}
         if description is not _UNSET:
@@ -1605,10 +1195,10 @@ class APIClient:
         for key, value in (("due_date", due_date), ("estimate_minutes", estimate_minutes), ("metric", metric)):
             if value is not _UNSET:
                 data[key] = value
-        resource = self._request(
+        return self._request(
             "PATCH", f"/api/v2/projects/{project_id}", json=data
         )
-        return {"ok": True, "project": self._project_v2_to_legacy(resource)}
+
 
     def list_readings(self, project: str) -> Dict:
         project_id = self._resolve_project_id(project)
@@ -1632,105 +1222,14 @@ class APIClient:
         subproject_id = self._resolve_subproject_ids(project, project_id, [subproject])[0]
         return self._request("PATCH", f"/api/v2/subprojects/{subproject_id}", json={"completed_at": completed_at})
 
-    def list_subprojects(self, project: str, compact: bool = True) -> Dict:
-        """List v2 project-detail subprojects in the legacy list shape."""
-        project_id = self._resolve_project_id(project)
+    def list_subprojects(self, project: str) -> List[Dict]:
+        return self.list_subprojects_by_project_id(self._resolve_project_id(project))
+
+    def list_subprojects_by_project_id(self, project_id: int) -> List[Dict]:
         resource = self._request("GET", f"/api/v2/projects/{project_id}")
-        subprojects = [
-            subproject
-            for subproject in resource.get("subprojects") or []
-            if isinstance(subproject, dict)
-        ]
-        if compact:
-            translated: List[Any] = [
-                subproject.get("name") for subproject in subprojects
-            ]
-        else:
-            translated = [
-                self._subproject_v2_to_legacy(
-                    subproject, project_id=project_id
-                )
-                for subproject in subprojects
-            ]
-        result = {
-            "project": resource.get("name") or project,
-            "subprojects": translated,
-        }
-        if not compact:
-            result["project_id"] = project_id
-        return result
+        return [sub for sub in resource.get("subprojects") or [] if isinstance(sub, dict)]
 
     # Chart/analytics endpoints
-
-    def tally_by_sessions(
-        self,
-        project_name: Optional[str] = None,
-        start_date: Optional[str] = None,
-        end_date: Optional[str] = None,
-        context: Optional[str] = None,
-        tags: Optional[List[str]] = None,
-        search: Optional[str] = None,
-        related: bool = False,
-    ) -> List[Dict]:
-        """Get project totals (for charts)."""
-        params = self._v2_read_filter_params(
-            project=project_name,
-            start_date=start_date,
-            end_date=end_date,
-            context=context,
-            tags=tags,
-            search=search,
-            related=related,
-        )
-        result = self._request(
-            "GET", "/api/v2/reports/tallies/", params={"by": "project", **params}
-        )
-        return [
-            {"name": entry.get("name"), "total_time": entry.get("total_minutes")}
-            for entry in result.get("entries") or []
-            if isinstance(entry, dict)
-        ]
-
-    def tally_by_subprojects(
-        self,
-        project_name: str,
-        start_date: Optional[str] = None,
-        end_date: Optional[str] = None,
-        context: Optional[str] = None,
-        tags: Optional[List[str]] = None,
-        search: Optional[str] = None,
-        related: bool = False,
-    ) -> List[Dict]:
-        """Get subproject totals (for charts)."""
-        params = self._v2_read_filter_params(
-            project=project_name,
-            start_date=start_date,
-            end_date=end_date,
-            context=context,
-            tags=tags,
-            search=search,
-            related=related,
-        )
-        result = self._request(
-            "GET", "/api/v2/reports/tallies/", params={"by": "subproject", **params}
-        )
-        translated = []
-        residual_total = 0
-        for entry in result.get("entries") or []:
-            if not isinstance(entry, dict):
-                continue
-            if entry.get("kind") == "residual" or entry.get("name") is None:
-                residual_total += entry.get("total_minutes") or 0
-            else:
-                translated.append(
-                    {
-                        "name": entry.get("name"),
-                        "total_time": entry.get("total_minutes"),
-                    }
-                )
-        if residual_total:
-            translated.append({"name": "no subproject", "total_time": residual_total})
-        return translated
 
     def list_sessions(
         self,
@@ -1754,48 +1253,13 @@ class APIClient:
             search=search,
             related=related,
         )
-        return [
-            self._session_v2_to_legacy(resource)
-            for resource in self._all_v2_session_resources(params)
-        ]
+        return self._all_v2_session_resources(params)
 
-    def list_contexts(self, compact: bool = True) -> Dict:
-        """List available contexts for the authenticated user."""
-        result = self._request("GET", "/api/v2/contexts/")
-        contexts = []
-        for resource in result.get("contexts") or []:
-            if not isinstance(resource, dict):
-                continue
-            context = {"id": resource.get("id"), "name": resource.get("name")}
-            if not compact:
-                context.update(
-                    description=resource.get("description"),
-                    project_count=resource.get("project_count", 0),
-                    session_count=resource.get("session_count", 0),
-                    total_minutes=resource.get("total_minutes", 0),
-                    avg_session_minutes=resource.get("avg_session_minutes", 0),
-                )
-            contexts.append(context)
-        return {"count": result.get("count", len(contexts)), "contexts": contexts}
+    def list_contexts(self) -> Dict:
+        return self._request("GET", "/api/v2/contexts/")
 
-    def list_tags(self, compact: bool = True) -> Dict:
-        """List available tags for the authenticated user."""
-        result = self._request("GET", "/api/v2/tags/")
-        tags = []
-        for resource in result.get("tags") or []:
-            if not isinstance(resource, dict):
-                continue
-            tag = {"id": resource.get("id"), "name": resource.get("name")}
-            if not compact:
-                tag.update(
-                    color=resource.get("color"),
-                    project_count=resource.get("project_count", 0),
-                    session_count=resource.get("session_count", 0),
-                    total_minutes=resource.get("total_minutes", 0),
-                    avg_session_minutes=resource.get("avg_session_minutes", 0),
-                )
-            tags.append(tag)
-        return {"count": result.get("count", len(tags)), "tags": tags}
+    def list_tags(self) -> Dict:
+        return self._request("GET", "/api/v2/tags/")
 
     # Context and tag management
 
@@ -1804,8 +1268,7 @@ class APIClient:
         data: Dict[str, Any] = {"name": name}
         if description is not None:
             data["description"] = description
-        resource = self._request("POST", "/api/v2/contexts/", json=data)
-        return {"ok": True, "context": resource}
+        return self._request("POST", "/api/v2/contexts/", json=data)
 
     def update_context(
         self, context_id: int, *, name: Any = _UNSET, description: Any = _UNSET
@@ -1816,25 +1279,22 @@ class APIClient:
             data["name"] = name
         if description is not _UNSET:
             data["description"] = description
-        resource = self._request(
+        return self._request(
             "PATCH", f"/api/v2/contexts/{context_id}", json=data
         )
-        return {"ok": True, "context": resource}
 
-    def delete_context(self, context_id: int) -> Dict:
+    def delete_context(self, context_id: int) -> None:
         """Delete a context by ID."""
         self._request(
             "DELETE", f"/api/v2/contexts/{context_id}", retry_safe=True
         )
-        return {"ok": True}
 
     def create_tag(self, name: str, color: Optional[str] = None) -> Dict:
         """Create a tag."""
         data: Dict[str, Any] = {"name": name}
         if color is not None:
             data["color"] = color
-        resource = self._request("POST", "/api/v2/tags/", json=data)
-        return {"ok": True, "tag": resource}
+        return self._request("POST", "/api/v2/tags/", json=data)
 
     def update_tag(self, tag_id: int, *, name: Any = _UNSET, color: Any = _UNSET) -> Dict:
         """Update a tag by ID."""
@@ -1843,140 +1303,13 @@ class APIClient:
             data["name"] = name
         if color is not _UNSET:
             data["color"] = color
-        resource = self._request("PATCH", f"/api/v2/tags/{tag_id}", json=data)
-        return {"ok": True, "tag": resource}
+        return self._request("PATCH", f"/api/v2/tags/{tag_id}", json=data)
 
-    def delete_tag(self, tag_id: int) -> Dict:
+    def delete_tag(self, tag_id: int) -> None:
         """Delete a tag by ID."""
         self._request("DELETE", f"/api/v2/tags/{tag_id}", retry_safe=True)
-        return {"ok": True}
 
     # Commitment endpoints
-
-    @staticmethod
-    def _commitment_progress_v2_to_legacy(
-        resource: Dict[str, Any]
-    ) -> Dict[str, Any]:
-        """Rebuild the v1 progress fields available from a v2 current period."""
-        current = resource.get("current_period") or {}
-        actual = current.get("accrued", 0)
-        target = current.get("target", resource.get("target_value", 0))
-        # Prefer the server's v1-parity progress semantics (five temporal
-        # states); fall back to the local derivation for older servers.
-        if current.get("percentage") is not None:
-            percentage = current["percentage"]
-        else:
-            try:
-                percentage = (
-                    round(float(actual) * 100 / float(target)) if target else 0
-                )
-            except (TypeError, ValueError, ZeroDivisionError):
-                percentage = 0
-        status = current.get("status") or (
-            "complete" if current.get("met") else "in-progress"
-        )
-        period_start = current.get("start")
-        ledger_start = resource.get("ledger_start_at")
-        effective_period_start = period_start or ledger_start
-        if period_start and ledger_start:
-            try:
-                period_dt = datetime.fromisoformat(
-                    str(period_start).replace("Z", "+00:00")
-                )
-                ledger_dt = datetime.fromisoformat(
-                    str(ledger_start).replace("Z", "+00:00")
-                )
-                if ledger_dt > period_dt:
-                    effective_period_start = ledger_start
-            except (TypeError, ValueError):
-                effective_period_start = period_start
-        return {
-            "actual": actual,
-            "target": target,
-            "percentage": percentage,
-            "balance": resource.get("balance", 0),
-            "current_surplus": actual - target
-            if isinstance(actual, (int, float)) and isinstance(target, (int, float))
-            else 0,
-            "status": status,
-            "period_start": period_start,
-            "effective_period_start": effective_period_start,
-            "period_end": current.get("end"),
-            "commitment_type": resource.get("commitment_type"),
-            "period": resource.get("period"),
-        }
-
-    @staticmethod
-    def _commitment_rules_v2_to_legacy(resource: Dict[str, Any]) -> List[str]:
-        """Render v2 filter IDs without pretending their names are embedded."""
-        filters = resource.get("filters") or {}
-        labels = {
-            "include_project_ids": "include projects",
-            "exclude_project_ids": "exclude projects",
-            "include_subproject_ids": "include subprojects",
-            "exclude_subproject_ids": "exclude subprojects",
-            "include_context_ids": "include contexts",
-            "exclude_context_ids": "exclude contexts",
-            "include_tag_ids": "include tags",
-            "exclude_tag_ids": "exclude tags",
-        }
-        return [
-            f"{labels.get(key, key)}: {', '.join(str(value) for value in values)}"
-            for key, values in filters.items()
-            if values
-        ]
-
-    @classmethod
-    def _commitment_v2_to_legacy(cls, resource: Dict[str, Any]) -> Dict[str, Any]:
-        target = resource.get("target") or {}
-        progress = cls._commitment_progress_v2_to_legacy(resource)
-        return {
-            "id": resource.get("id"),
-            "version": resource.get("version"),
-            "aggregation_type": resource.get("aggregation_type"),
-            "target_id": target.get("id"),
-            "target_name": target.get("name"),
-            "commitment_type": resource.get("commitment_type"),
-            "period": resource.get("period"),
-            "target": resource.get("target_value"),
-            "start_date": resource.get("start_date"),
-            "timezone": resource.get("timezone"),
-            "generation": resource.get("generation"),
-            "balance": resource.get("balance"),
-            "max_balance": resource.get("max_balance"),
-            "min_balance": resource.get("min_balance"),
-            "banking_enabled": resource.get("banking_enabled"),
-            "active": resource.get("active"),
-            "rules": cls._commitment_rules_v2_to_legacy(resource),
-            "filters": resource.get("filters") or {},
-            "progress": progress,
-            "pending_revision": resource.get("pending_revision"),
-            "ledger_start_at": resource.get("ledger_start_at"),
-            **(
-                {"streak": resource["streak"]} if "streak" in resource else {}
-            ),
-        }
-
-    @classmethod
-    def _commitment_v2_to_compact(cls, resource: Dict[str, Any]) -> Dict[str, Any]:
-        target = resource.get("target") or {}
-        progress = cls._commitment_progress_v2_to_legacy(resource)
-        return {
-            "id": resource.get("id"),
-            "agg": resource.get("aggregation_type"),
-            "name": target.get("name"),
-            "type": resource.get("commitment_type"),
-            "period": resource.get("period"),
-            "target": resource.get("target_value"),
-            "bal": resource.get("balance"),
-            "active": resource.get("active"),
-            "prog": {
-                "actual": progress["actual"],
-                "pct": progress["percentage"],
-                "status": progress["status"],
-            },
-            "pending_revision": resource.get("pending_revision"),
-        }
 
     @staticmethod
     def _numeric_id(value: Any) -> Optional[int]:
@@ -2010,119 +1343,35 @@ class APIClient:
         ids = self._resolve_subproject_ids(project, project_id, [subproject.strip()])
         return int((ids or [])[0])
 
-    def _commitment_filters_v1_to_v2(
-        self,
-        data: Dict[str, Any],
-        current: Optional[Dict[str, Any]] = None,
-    ) -> Optional[Dict[str, List[int]]]:
-        mapping = {
-            "include_projects": ("include_project_ids", "project"),
-            "exclude_projects": ("exclude_project_ids", "project"),
-            "include_subprojects": ("include_subproject_ids", "subproject"),
-            "exclude_subprojects": ("exclude_subproject_ids", "subproject"),
-            "include_contexts": ("include_context_ids", "context"),
-            "exclude_contexts": ("exclude_context_ids", "context"),
-            "include_tags": ("include_tag_ids", "tag"),
-            "exclude_tags": ("exclude_tag_ids", "tag"),
-        }
-        supplied = [key for key in mapping if key in data]
-        if not supplied and "filters" not in data:
-            return None
-        filters: Dict[str, List[int]] = {
-            key: list(values or [])
-            for key, values in (current or {}).items()
-            if isinstance(values, list)
-        }
-        if "filters" in data:
-            filters.update(
-                {
-                    key: [int(value) for value in (values or [])]
-                    for key, values in (data.get("filters") or {}).items()
-                }
-            )
-        for legacy_key in supplied:
-            v2_key, kind = mapping[legacy_key]
-            values = list(data.get(legacy_key) or [])
-            if kind == "project":
-                resolved = [
-                    self._numeric_id(value) or self._resolve_project_id(str(value))
-                    for value in values
-                ]
-            elif kind == "subproject":
-                resolved = [
-                    self._resolve_commitment_subproject_id(value) for value in values
-                ]
-            elif kind == "context":
-                resolved = [
-                    self._resolve_commitment_context_id(value) for value in values
-                ]
-            else:
-                resolved = self._resolve_commitment_tag_ids(values)
-            filters[v2_key] = resolved
-        return filters
-
-    def _commitment_payload_v1_to_v2(
-        self,
-        data: Dict[str, Any],
-        *,
-        creating: bool,
-        current: Optional[Dict[str, Any]] = None,
-    ) -> Dict[str, Any]:
-        payload = {
-            key: data[key]
-            for key in (
-                "target_value",
-                "commitment_type",
-                "period",
-                "start_date",
-                "timezone",
-                "banking_enabled",
-                "max_balance",
-                "min_balance",
-                "active",
-            )
-            if key in data
-        }
-        if creating:
-            aggregation_type = data.get("aggregation_type", "project")
-            target = data.get("target")
-            payload["aggregation_type"] = aggregation_type
-            numeric = self._numeric_id(target)
-            if aggregation_type == "project":
-                payload["project_id"] = numeric or self._resolve_project_id(str(target))
-            elif aggregation_type == "subproject":
-                if numeric is not None:
-                    payload["subproject_id"] = numeric
-                else:
-                    project = data.get("project")
-                    qualified = f"{project}/{target}" if project else target
-                    payload["subproject_id"] = self._resolve_commitment_subproject_id(
-                        qualified
-                    )
-            elif aggregation_type == "context":
-                payload["context_id"] = self._resolve_commitment_context_id(target)
-            elif aggregation_type == "tag":
-                payload["tag_id"] = self._resolve_commitment_tag_ids([target])[0]
-            else:
-                raise APIError(f"Unknown aggregation type: {aggregation_type}")
-        filters = self._commitment_filters_v1_to_v2(data, current)
-        if filters is not None:
-            payload["filters"] = filters
-        return payload
+    def resolve_commitment_target_id(
+        self, aggregation_type: str, target: str, project: Optional[str] = None
+    ) -> int:
+        """Resolve a commitment target name or numeric ID."""
+        numeric = self._numeric_id(target)
+        if aggregation_type == "project":
+            return numeric or self._resolve_project_id(target)
+        if aggregation_type == "subproject":
+            if numeric is not None:
+                return numeric
+            qualified = f"{project}/{target}" if project else target
+            return self._resolve_commitment_subproject_id(qualified)
+        if aggregation_type == "context":
+            return self._resolve_commitment_context_id(target)
+        if aggregation_type == "tag":
+            return self._resolve_commitment_tag_ids([target])[0]
+        raise APIError(f"Unknown aggregation type: {aggregation_type}")
 
     def list_commitments(
         self,
         *,
         active: Optional[bool] = None,
         aggregation_type: Optional[str] = None,
-        progress: bool = True,
         streak: bool = False,
-        compact: bool = True,
-    ) -> Dict:
+    ) -> List[Dict]:
         """List commitments, optionally filtering by active state or aggregation."""
         params = {"include": "streak"} if streak else None
         result = self._request("GET", "/api/v2/commitments/", params=params)
-        resources = [
+        return [
             resource
             for resource in result.get("commitments") or []
             if isinstance(resource, dict)
@@ -2132,50 +1381,28 @@ class APIClient:
                 or resource.get("aggregation_type") == aggregation_type
             )
         ]
-        translate = (
-            self._commitment_v2_to_compact
-            if compact
-            else self._commitment_v2_to_legacy
-        )
-        return {
-            "ok": True,
-            "count": len(resources),
-            "commitments": [translate(resource) for resource in resources],
-        }
 
     def get_commitment(self, commitment_id: int) -> Dict:
         """Get one commitment in its full representation."""
-        resource = self._request("GET", f"/api/v2/commitments/{commitment_id}")
-        return {"ok": True, "commitment": self._commitment_v2_to_legacy(resource)}
+        return self._request("GET", f"/api/v2/commitments/{commitment_id}")
 
     def create_commitment(self, data: Dict[str, Any]) -> Dict:
-        """Create a commitment from its API request fields."""
-        payload = self._commitment_payload_v1_to_v2(data, creating=True)
-        resource = self._request("POST", "/api/v2/commitments/", json=payload)
-        return {"ok": True, "commitment": self._commitment_v2_to_legacy(resource)}
+        return self._request("POST", "/api/v2/commitments/", json=data)
 
-    def update_commitment(self, commitment_id: int, data: Dict[str, Any]) -> Dict:
-        """Patch the supplied commitment fields."""
-        current = self._request("GET", f"/api/v2/commitments/{commitment_id}")
-        payload = self._commitment_payload_v1_to_v2(
-            data,
-            creating=False,
-            current=current.get("filters") or {},
-        )
-        resource = self._request(
+    def update_commitment(
+        self, commitment_id: int, data: Dict[str, Any], *, version: int
+    ) -> Dict:
+        return self._request(
             "PATCH",
             f"/api/v2/commitments/{commitment_id}",
-            json=payload,
-            headers={"If-Match": str(current["version"])},
+            json=data,
+            headers={"If-Match": str(version)},
         )
-        return {"ok": True, "commitment": self._commitment_v2_to_legacy(resource)}
 
-    def delete_commitment(self, commitment_id: int) -> Dict:
-        """Delete a commitment by ID."""
+    def delete_commitment(self, commitment_id: int) -> None:
         self._request(
             "DELETE", f"/api/v2/commitments/{commitment_id}", retry_safe=True
         )
-        return {"ok": True}
 
     def restart_commitment(
         self,
@@ -2187,15 +1414,12 @@ class APIClient:
         """Restart a commitment into a new generation without automatic retry."""
         payload: Dict[str, Any] = {"keep_balance": keep_balance}
         if changes:
-            payload["changes"] = self._commitment_payload_v1_to_v2(
-                changes, creating=False
-            )
-        resource = self._request(
+            payload["changes"] = changes
+        return self._request(
             "POST",
             f"/api/v2/commitments/{commitment_id}/restart/",
             json=payload,
         )
-        return {"ok": True, "commitment": self._commitment_v2_to_legacy(resource)}
 
     def adjust_commitment(
         self, commitment_id: int, *, amount: int, reason: Optional[str] = None
@@ -2204,44 +1428,18 @@ class APIClient:
         payload: Dict[str, Any] = {"amount": amount}
         if reason is not None:
             payload["reason"] = reason
-        adjustment = self._request(
+        return self._request(
             "POST",
             f"/api/v2/commitments/{commitment_id}/adjustments/",
             json=payload,
         )
-        return {"ok": True, "adjustment": adjustment}
-
-    def list_commitment_periods(
-        self,
-        commitment_id: int,
-        *,
-        generation: Optional[int] = None,
-        limit: Optional[int] = None,
-        offset: Optional[int] = None,
-    ) -> Dict:
-        """List closed commitment periods from v2."""
-        params = {
-            key: value
-            for key, value in {
-                "generation": generation,
-                "limit": limit,
-                "offset": offset,
-            }.items()
-            if value is not None
-        }
-        result = self._request(
-            "GET",
-            f"/api/v2/commitments/{commitment_id}/periods/",
-            params=params,
-        )
-        return {"ok": True, **result}
 
     def get_discovery_meta(
         self, *, ttl_seconds: int = 300, refresh: bool = False
     ) -> Dict[str, Any]:
         """Get cached discovery metadata: contexts + tags.
 
-        Returns: {"contexts": [...], "tags": [...], "cached": bool}
+        Returns the contexts and tags used for resolving filters.
 
         This reduces repeated calls for commands that need to resolve filters.
         """
@@ -2250,52 +1448,46 @@ class APIClient:
         if not refresh:
             snap = load_cached_snapshot(ttl_seconds=ttl_seconds)
             if snap is not None:
-                return {"contexts": snap.contexts, "tags": snap.tags, "cached": True}
+                return {"contexts": snap.contexts, "tags": snap.tags}
 
-        contexts = self.list_contexts(compact=True).get("contexts", [])
-        tags = self.list_tags(compact=True).get("tags", [])
+        contexts = self.list_contexts().get("contexts", [])
+        tags = self.list_tags().get("tags", [])
 
         try:
             save_cached_snapshot(contexts, tags)
         except (OSError, IOError):
             pass
 
-        return {"contexts": contexts, "tags": tags, "cached": False}
+        return {"contexts": contexts, "tags": tags}
 
     def get_discovery_projects(
         self, *, ttl_seconds: int = 300, refresh: bool = False
-    ) -> Dict[str, Any]:
+    ) -> List[Dict]:
         """Get cached projects list for discovery/resolution.
 
-        Returns: {"projects": [...], "cached": bool}
-
-        Each project dict contains: name, description, status (active/paused/completed).
-        This reduces repeated calls for commands that need to resolve project names.
+        Keep the status order used by project selection and name resolution.
         """
         from .utils.projects_cache import load_cached_projects, save_cached_projects
 
         if not refresh:
             snap = load_cached_projects(ttl_seconds=ttl_seconds)
             if snap is not None:
-                return {"projects": snap.projects, "cached": True}
+                return snap.projects
 
-        # Fetch the v2 grouped-equivalent façade and flatten its translated resources.
-        grouped = self.list_projects_grouped()
-        projects_by_status = grouped.get("projects", {})
-        projects = []
-
-        for status in ("active", "paused", "complete", "archived"):
-            for proj in projects_by_status.get(status, []):
-                proj_entry = dict(proj)
-                proj_entry["status"] = status
-                projects.append(proj_entry)
+        resources = self.list_projects()
+        projects = [
+            project
+            for status in ("active", "paused", "complete", "archived")
+            for project in resources
+            if project.get("status") == status
+        ]
 
         try:
             save_cached_projects(projects)
         except (OSError, IOError):
             pass
 
-        return {"projects": projects, "cached": False}
+        return projects
 
     # Subproject management
 
@@ -2310,34 +1502,30 @@ class APIClient:
         data = {"name": name}
         if description:
             data["description"] = description
-        resource = self._request(
+        return self._request(
             "POST", f"/api/v2/projects/{project_id}/subprojects/", json=data
         )
-        return {"ok": True, "subproject": self._subproject_v2_to_legacy(resource)}
+
 
     # Project status management
 
     def mark_project_status(self, project: str, status: str) -> Dict:
         """Mark a project with a new status (active, paused, complete, archived)."""
         project_id = self._resolve_project_id(project)
-        resource = self._request(
+        return self._request(
             "PATCH", f"/api/v2/projects/{project_id}", json={"status": status}
         )
-        return {
-            "ok": True,
-            "project": resource.get("name"),
-            "status": resource.get("status"),
-        }
+
 
     # Rename operations
 
     def rename_project(self, old_name: str, new_name: str) -> Dict:
         """Rename a project."""
         project_id = self._resolve_project_id(old_name)
-        resource = self._request(
+        return self._request(
             "PATCH", f"/api/v2/projects/{project_id}", json={"name": new_name}
         )
-        return {"ok": True, "project": resource.get("name")}
+
 
     def rename_subproject(
         self, project: str, old_subproject: str, new_subproject: str
@@ -2347,26 +1535,21 @@ class APIClient:
         subproject_id = self._resolve_subproject_ids(
             project, project_id, [old_subproject]
         )[0]
-        resource = self._request(
+        return self._request(
             "PATCH",
             f"/api/v2/subprojects/{subproject_id}",
             json={"name": new_subproject},
         )
-        return {
-            "ok": True,
-            "project": project,
-            "subproject": resource.get("name"),
-        }
+
 
     # Delete operations
 
-    def delete_project(self, project: str) -> Dict:
+    def delete_project(self, project: str) -> None:
         """Delete a project and all its sessions."""
         project_id = self._resolve_project_id(project)
         self._request("DELETE", f"/api/v2/projects/{project_id}", retry_safe=True)
-        return {"ok": True, "deleted": project}
 
-    def delete_subproject(self, project: str, subproject: str) -> Dict:
+    def delete_subproject(self, project: str, subproject: str) -> None:
         """Delete a subproject from a project."""
         project_id = self._resolve_project_id(project)
         subproject_id = self._resolve_subproject_ids(
@@ -2375,7 +1558,6 @@ class APIClient:
         self._request(
             "DELETE", f"/api/v2/subprojects/{subproject_id}", retry_safe=True
         )
-        return {"ok": True, "deleted": subproject, "project": project}
 
     # Export
 
@@ -2440,8 +1622,8 @@ class APIClient:
 
         Exactly one of ``data`` and ``data_compressed`` must be supplied.  The
         latter is the opaque string returned by a compressed export.
-        Format-2 documents go to the v2 endpoint (atomic, UUID-identity);
-        legacy payloads keep the v1 endpoint and its merge/tolerance options.
+        Format-2 imports are atomic and use session UUIDs. Format-1 imports
+        keep their merge and tolerance options on the same endpoint.
         """
         if (data is None) == (data_compressed is None):
             raise ValueError("Provide exactly one of data or data_compressed")
@@ -2467,23 +1649,6 @@ class APIClient:
             payload["context"] = context
         return self._request("POST", "/api/v2/import/", json=payload)
 
-    # Audit
-
-    def audit_totals(self, dry_run: bool = False) -> Dict:
-        """Deprecated: totals are always derived server-side now.
-
-        Kept as a local no-op so old scripts don't break; the v1 audit
-        endpoint no longer exists.
-        """
-        return {
-            "ok": True,
-            "deprecated": True,
-            "message": (
-                "Deprecated: totals are always derived from sessions now; "
-                "there is nothing to audit."
-            ),
-        }
-
     # Project details and search
 
     def get_project(self, name: str) -> Dict:
@@ -2496,28 +1661,13 @@ class APIClient:
         resource = self._request("GET", f"/api/v2/projects/{project_id}")
         if name := resource.get("name"):
             self._project_id_cache[name.casefold()] = (time.monotonic(), project_id)
-        return self._project_detail_v2_to_legacy(resource)
+        return resource
 
     def search_projects(
         self, search_term: str, status: Optional[str] = None, related: bool = False
-    ) -> Dict:
-        """Search projects by name, subprojects, description and notes.
-
-        With ``related`` the server also returns projects that match by
-        meaning; ``related_status`` reports whether that ran.
-        """
-        params = {"search": search_term}
-        if status:
-            params["status"] = status
-        if related:
-            params["related"] = "true"
-        resources = self._v2_projects(params)
-        result: Dict[str, Any] = {
-            "projects": [self._project_v2_to_legacy(resource) for resource in resources]
-        }
-        if related:
-            result["related_status"] = self.related_search_status()
-        return result
+    ) -> List[Dict]:
+        """Search projects by name, subprojects, description and notes."""
+        return self.list_projects(search=search_term, status=status, related=related)
 
     def get_project_totals(
         self,
@@ -2528,74 +1678,20 @@ class APIClient:
         tags: Optional[List[str]] = None,
         search: Optional[str] = None,
         related: bool = False,
-    ) -> Dict:
-        """Get a project total in the legacy compact totals shape."""
+    ) -> Tuple[Dict, List[Dict]]:
+        """Fetch v2 totals and subproject tally entries for the same filters."""
         params = self._v2_read_filter_params(
-            project=project,
-            start_date=start_date,
-            end_date=end_date,
-            context=context,
-            tags=tags,
-            search=search,
-            related=related,
+            project=project, start_date=start_date, end_date=end_date,
+            context=context, tags=tags, search=search, related=related,
         )
-        result = self._request("GET", "/api/v2/reports/totals/", params=params)
+        totals = self._request("GET", "/api/v2/reports/totals/", params=params)
+        return totals, self._get_tallies(dict(params, by="subproject"))
 
-        # The legacy totals shape carries a per-subproject breakdown; source it
-        # from the v2 subproject tally (residual entries fold into the same
-        # "no subproject" bucket the v1 endpoint used).
-        tally_params = dict(params, by="subproject")
-        tally = self._request(
-            "GET", "/api/v2/reports/tallies/", params=tally_params
-        )
-        subs: List[List[Any]] = []
-        residual_minutes = 0.0
-        for entry in tally.get("entries", []):
-            minutes = float(entry.get("total_minutes") or 0.0)
-            if entry.get("kind") == "residual" or entry.get("name") is None:
-                residual_minutes += minutes
-            else:
-                subs.append([entry["name"], minutes])
-        if residual_minutes:
-            subs.append(["no subproject", residual_minutes])
-
-        return {
-            "project": project,
-            "total": result.get("total_minutes"),
-            "subs": subs,
-        }
-
-    def search_subprojects(
-        self, project: str, search_term: str
-    ) -> List[Dict[str, Any]]:
-        """Search project-detail subprojects with the legacy v1 semantics."""
-        project_id = self._resolve_project_id(project)
-        resource = self._request("GET", f"/api/v2/projects/{project_id}")
-        subprojects = [
-            subproject
-            for subproject in resource.get("subprojects") or []
-            if isinstance(subproject, dict)
-        ]
-        folded_term = search_term.casefold()
-        matches = [
-            subproject
-            for subproject in subprojects
-            if folded_term in str(subproject.get("name") or "").casefold()
-        ]
-        # v1 deliberately returned every subproject when a search had no hits.
-        if not matches:
-            matches = subprojects
-        return [
-            {
-                **self._subproject_v2_to_legacy(
-                    subproject, project_id=project_id
-                ),
-                "user": None,
-                "parent_project": project_id,
-                "start_date": None,
-            }
-            for subproject in matches
-        ]
+    def search_subprojects(self, project: str, search_term: str) -> List[Dict]:
+        subprojects = self.list_subprojects(project)
+        term = search_term.casefold()
+        matches = [sub for sub in subprojects if term in (sub.get("name") or "").casefold()]
+        return matches or subprojects
 
     def merge_projects(
         self, project1: str, project2: str, new_project_name: str
@@ -2605,18 +1701,12 @@ class APIClient:
             self._resolve_project_id(project1),
             self._resolve_project_id(project2),
         ]
-        resource = self._request(
+        return self._request(
             "POST",
             "/api/v2/projects/merge/",
             json={"source_ids": source_ids, "new_name": new_project_name},
         )
-        return {
-            "message": (
-                f"Successfully merged {project1} and {project2} into "
-                f"{new_project_name}"
-            ),
-            "project": self._project_v2_to_legacy(resource),
-        }
+
 
     def merge_subprojects(
         self, project_id: int, subproject1: str, subproject2: str, new_subproject_name: str
@@ -2625,7 +1715,7 @@ class APIClient:
         source_ids = self._resolve_subproject_ids(
             "", project_id, [subproject1, subproject2]
         )
-        resource = self._request(
+        return self._request(
             "POST",
             "/api/v2/subprojects/merge/",
             json={
@@ -2634,25 +1724,18 @@ class APIClient:
                 "new_name": new_subproject_name,
             },
         )
-        return {
-            "message": (
-                f"Successfully merged {subproject1} and {subproject2} into "
-                f"{new_subproject_name}"
-            ),
-            "subproject": self._subproject_v2_to_legacy(resource),
-        }
 
-    def list_projects_flat(
+
+    def list_projects(
         self,
         status: Optional[str] = None,
         context: Optional[str] = None,
         tags: Optional[List[str]] = None,
         search: Optional[str] = None,
         exclude: Optional[List[str]] = None,
-        compact: bool = True,
         related: bool = False,
-    ) -> Dict:
-        """List projects as a flat (ungrouped) list with optional filters."""
+    ) -> List[Dict]:
+        """List projects with optional filters."""
         context_id, tag_ids = self._metadata_ids(context=context, tags=tags)
         params: Dict[str, Any] = {}
         if status:
@@ -2670,13 +1753,7 @@ class APIClient:
             params["exclude_project_ids"] = ",".join(
                 str(project_id) for project_id in excluded_ids
             )
-        resources = self._v2_projects(params)
-        projects: List[Any]
-        if compact:
-            projects = [resource.get("name") for resource in resources]
-        else:
-            projects = [self._project_v2_to_legacy(resource) for resource in resources]
-        return {"count": len(projects), "projects": projects}
+        return self._v2_projects(params)
 
     def edit_session(
         self,
@@ -2686,7 +1763,6 @@ class APIClient:
         start: Optional[str] = None,
         end: Optional[str] = None,
         note: Optional[str] = None,
-        compact: bool = True,
         allocations: Optional[List[Tuple[int, int]]] = None,
         append_note: Optional[str] = None,
     ) -> Dict:
@@ -2720,78 +1796,43 @@ class APIClient:
                 f"{current_note}\n\n{append_note}" if current_note else append_note
             )
 
-        resource = self._request(
+        return self._request(
             "PATCH",
             f"/api/v2/sessions/{session_id}",
             json=data,
             headers={"If-Match": str(current["version"])},
         )
-        return {"ok": True, "session": self._session_v2_to_compact(resource)}
 
-    def delete_session(self, session_id: int) -> Dict:
+    def delete_session(self, session_id: int) -> None:
         """Delete a completed/saved session by ID."""
         self._request(
             "DELETE", f"/api/v2/sessions/{session_id}", retry_safe=True
         )
-        return {"ok": True, "deleted": session_id}
 
     # Chart data endpoints
 
-    def tally_by_context(
+    def _get_tallies(self, params: Dict[str, Any]) -> List[Dict]:
+        result = self._request("GET", "/api/v2/reports/tallies/", params=params)
+        return [entry for entry in result.get("entries") or [] if isinstance(entry, dict)]
+
+    def list_tallies(
         self,
+        by: str,
+        *,
+        project: Optional[str] = None,
         start_date: Optional[str] = None,
         end_date: Optional[str] = None,
-        search: Optional[str] = None,
-        related: bool = False,
-    ) -> List[Dict]:
-        """Get time totals aggregated by context."""
-        params = self._v2_read_filter_params(
-            start_date=start_date,
-            end_date=end_date,
-            search=search,
-            related=related,
-        )
-        result = self._request(
-            "GET", "/api/v2/reports/tallies/", params={"by": "context", **params}
-        )
-        return [
-            {"name": entry.get("name"), "total_time": entry.get("total_minutes")}
-            for entry in result.get("entries") or []
-            if isinstance(entry, dict)
-        ]
-
-    def tally_by_status(
-        self,
         context: Optional[str] = None,
+        tags: Optional[List[str]] = None,
         search: Optional[str] = None,
         related: bool = False,
     ) -> List[Dict]:
-        """Get project count and time totals by status."""
+        """Get time tallies by project, subproject, context, status or tag."""
         params = self._v2_read_filter_params(
-            context=context, search=search, related=related
+            project=project, start_date=start_date, end_date=end_date,
+            context=context, tags=tags, search=search, related=related,
         )
-        result = self._request(
-            "GET", "/api/v2/reports/tallies/", params={"by": "status", **params}
-        )
-        return [
-            {"name": entry.get("name"), "total_time": entry.get("total_minutes")}
-            for entry in result.get("entries") or []
-            if isinstance(entry, dict)
-        ]
-
-    def tally_by_tags(
-        self, search: Optional[str] = None, related: bool = False
-    ) -> List[Dict]:
-        """Get time and project count aggregated by tag."""
-        params = self._v2_read_filter_params(search=search, related=related)
-        result = self._request(
-            "GET", "/api/v2/reports/tallies/", params={"by": "tag", **params}
-        )
-        return [
-            {"name": entry.get("name"), "total_time": entry.get("total_minutes")}
-            for entry in result.get("entries") or []
-            if isinstance(entry, dict)
-        ]
+        return self._get_tallies({"by": by, **params})
 
     def get_hierarchy(
         self,
@@ -2807,32 +1848,7 @@ class APIClient:
             search=search,
             related=related,
         )
-        result = self._request("GET", "/api/v2/reports/hierarchy/", params=params)
-        projects = []
-        for project in result.get("projects") or []:
-            if not isinstance(project, dict):
-                continue
-            children = [
-                {
-                    "name": child.get("name"),
-                    "subproject_id": child.get("id"),
-                    "total_time": child.get("total_minutes"),
-                }
-                for child in project.get("children") or []
-                if isinstance(child, dict) and child.get("kind") == "subproject"
-            ]
-            projects.append(
-                {
-                    "name": project.get("name"),
-                    "project_id": project.get("id"),
-                    "total_time": project.get("total_minutes"),
-                    "children": children,
-                }
-            )
-        return {
-            "name": "All",
-            "children": [{"name": "All", "context_id": None, "children": projects}],
-        }
+        return self._request("GET", "/api/v2/reports/hierarchy/", params=params)
 
     def get_heatmap_cells(
         self,
@@ -2865,38 +1881,3 @@ class APIClient:
         result = self._request("GET", "/api/v2/reports/charts/", params=params)
         rows = result if isinstance(result, list) else []
         return [row for row in rows if isinstance(row, dict)]
-
-    def get_projects_with_stats(
-        self,
-        context: Optional[str] = None,
-        tags: Optional[List[str]] = None,
-    ) -> List[Dict]:
-        """Get v2 projects translated for the legacy radar-chart consumer."""
-        context_id, tag_ids = self._metadata_ids(context=context, tags=tags)
-        params: Dict[str, Any] = {}
-        if context_id is not None:
-            params["context_ids"] = str(context_id)
-        if tag_ids:
-            params["tag_ids"] = ",".join(str(tag_id) for tag_id in tag_ids)
-
-        resources = self._v2_projects(params)
-        translated = []
-        for resource in resources:
-            project_id = resource.get("id")
-            subproject_count = resource.get("subproject_count")
-            if subproject_count is None and project_id is not None:
-                detail = self._request("GET", f"/api/v2/projects/{project_id}")
-                subproject_count = len(detail.get("subprojects") or [])
-            total_minutes = float(resource.get("total_minutes") or 0)
-            translated.append(
-                {
-                    "name": resource.get("name"),
-                    "total_time": total_minutes,
-                    "computed_total_time": total_minutes,
-                    "session_count": int(resource.get("session_count") or 0),
-                    "subproject_count": int(subproject_count or 0),
-                    "days_since_update": self._days_since_project_activity(resource),
-                    "status": resource.get("status"),
-                }
-            )
-        return translated

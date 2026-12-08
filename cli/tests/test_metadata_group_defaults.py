@@ -6,10 +6,10 @@ from autumn_cli.cli import cli
 
 
 class _EmptyMetadataClient:
-    def list_contexts(self, *, compact: bool):
+    def list_contexts(self):
         return {"contexts": []}
 
-    def list_tags(self, *, compact: bool):
+    def list_tags(self):
         return {"tags": []}
 
 

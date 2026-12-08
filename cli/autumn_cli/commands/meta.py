@@ -33,41 +33,19 @@ def _clear_metadata_caches() -> None:
     clear_cached_activity()
 
 
-def _delta_text(delta: float) -> str:
-    sign = "+" if delta >= 0 else ""
-    return f"{sign}{delta:.1f} min"
-
-
-def _print_changed_projects(changed_projects: list[dict]) -> None:
-    if not changed_projects:
-        return
-
-    console.print()
-    console.print("[autumn.label]Changed projects:[/]")
-    for item in changed_projects:
-        delta = item.get("delta", 0)
-        console.print(
-            f"  [autumn.project]{item.get('name', item.get('id', 'unknown'))}[/]: "
-            f"{item.get('before', 0):.1f} -> {item.get('after', 0):.1f} "
-            f"([autumn.duration]{_delta_text(delta)}[/])"
-        )
-
-
-def _print_changed_subprojects(changed_subprojects: list[dict]) -> None:
-    if not changed_subprojects:
-        return
-
-    console.print()
-    console.print("[autumn.label]Changed subprojects:[/]")
-    for item in changed_subprojects:
-        delta = item.get("delta", 0)
-        project = item.get("project")
-        project_part = f" in [autumn.project]{project}[/]" if project else ""
-        console.print(
-            f"  [autumn.subproject]{item.get('name', item.get('id', 'unknown'))}[/]"
-            f"{project_part}: {item.get('before', 0):.1f} -> {item.get('after', 0):.1f} "
-            f"([autumn.duration]{_delta_text(delta)}[/])"
-        )
+def _print_metadata_json(result: dict, key: str, compact: bool) -> None:
+    """Keep the CLI's JSON field order for context and tag lists."""
+    items = result.get(key) or []
+    rows = []
+    for item in items:
+        row = {field: item.get(field) for field in ("id", "name")}
+        if not compact:
+            extra = "description" if key == "contexts" else "color"
+            row[extra] = item.get(extra)
+            for field in ("project_count", "session_count", "total_minutes", "avg_session_minutes"):
+                row[field] = item.get(field, 0)
+        rows.append(row)
+    console.print_json(data={"count": result.get("count", len(rows)), key: rows})
 
 
 @click.group(invoke_without_command=True)
@@ -86,17 +64,17 @@ def context_list(json_out: bool, compact: bool, desc: bool) -> None:
     """List available contexts with stats."""
     try:
         client = APIClient()
-        result = client.list_contexts(compact=compact)
+        result = client.list_contexts()
         if json_out:
-            console.print_json(data=result)
+            _print_metadata_json(result, "contexts", compact)
             return
 
-        contexts = result.get("contexts", [])
+        contexts = result.get("contexts") or []
         if not contexts:
             console.print("[dim]No contexts found.[/]")
             return
 
-        console.print(contexts_table(contexts, show_description=desc))
+        console.print(contexts_table(contexts, show_description=desc, compact=compact))
     except APIError as e:
         console.print(f"[autumn.err]Error:[/] {e}")
         raise click.Abort()
@@ -108,9 +86,8 @@ def context_list(json_out: bool, compact: bool, desc: bool) -> None:
 def context_new(name: str, description: Optional[str]) -> None:
     """Create a context."""
     try:
-        result = APIClient().create_context(name, description)
+        item = APIClient().create_context(name, description)
         _clear_metadata_caches()
-        item = result.get("context", {})
         console.print(f"[autumn.ok]Context created:[/] [autumn.project]{item.get('name', name)}[/]")
     except APIError as exc:
         console.print(f"[autumn.err]Error:[/] {exc}")
@@ -124,7 +101,7 @@ def context_rename(old: str, new: str) -> None:
     """Rename a context (case-insensitive lookup)."""
     try:
         client = APIClient()
-        item = _find_named_item(client.list_contexts(compact=False).get("contexts", []), old, "context")
+        item = _find_named_item(client.list_contexts().get("contexts", []), old, "context")
         client.update_context(item["id"], name=new)
         _clear_metadata_caches()
         console.print(f"[autumn.ok]Context renamed:[/] [autumn.project]{item['name']}[/] → [autumn.project]{new}[/]")
@@ -142,7 +119,7 @@ def context_edit(name: str, description: Optional[str]) -> None:
         raise click.UsageError("Specify --description to update the context.")
     try:
         client = APIClient()
-        item = _find_named_item(client.list_contexts(compact=False).get("contexts", []), name, "context")
+        item = _find_named_item(client.list_contexts().get("contexts", []), name, "context")
         client.update_context(item["id"], description=description)
         _clear_metadata_caches()
         console.print(f"[autumn.ok]Context updated:[/] [autumn.project]{item['name']}[/]")
@@ -158,7 +135,7 @@ def context_delete(name: str, yes: bool) -> None:
     """Delete a context; its projects retain their other data."""
     try:
         client = APIClient()
-        item = _find_named_item(client.list_contexts(compact=False).get("contexts", []), name, "context")
+        item = _find_named_item(client.list_contexts().get("contexts", []), name, "context")
         if not yes and not click.confirm(
             f"Delete context '{item['name']}'? Projects will keep their data but lose this context.",
             default=False,
@@ -189,17 +166,17 @@ def tag_list(json_out: bool, compact: bool, color: bool) -> None:
     """List available tags with stats."""
     try:
         client = APIClient()
-        result = client.list_tags(compact=compact)
+        result = client.list_tags()
         if json_out:
-            console.print_json(data=result)
+            _print_metadata_json(result, "tags", compact)
             return
 
-        tags = result.get("tags", [])
+        tags = result.get("tags") or []
         if not tags:
             console.print("[dim]No tags found.[/]")
             return
 
-        console.print(tags_table(tags, show_color=color))
+        console.print(tags_table(tags, show_color=color, compact=compact))
     except APIError as e:
         console.print(f"[autumn.err]Error:[/] {e}")
         raise click.Abort()
@@ -211,9 +188,8 @@ def tag_list(json_out: bool, compact: bool, color: bool) -> None:
 def tag_new(name: str, color: Optional[str]) -> None:
     """Create a tag."""
     try:
-        result = APIClient().create_tag(name, color)
+        item = APIClient().create_tag(name, color)
         _clear_metadata_caches()
-        item = result.get("tag", {})
         console.print(f"[autumn.ok]Tag created:[/] [autumn.note]{item.get('name', name)}[/]")
     except APIError as exc:
         console.print(f"[autumn.err]Error:[/] {exc}")
@@ -227,7 +203,7 @@ def tag_rename(old: str, new: str) -> None:
     """Rename a tag (case-insensitive lookup)."""
     try:
         client = APIClient()
-        item = _find_named_item(client.list_tags(compact=False).get("tags", []), old, "tag")
+        item = _find_named_item(client.list_tags().get("tags", []), old, "tag")
         client.update_tag(item["id"], name=new)
         _clear_metadata_caches()
         console.print(f"[autumn.ok]Tag renamed:[/] [autumn.note]{item['name']}[/] → [autumn.note]{new}[/]")
@@ -245,7 +221,7 @@ def tag_edit(name: str, color: Optional[str]) -> None:
         raise click.UsageError("Specify --color to update the tag.")
     try:
         client = APIClient()
-        item = _find_named_item(client.list_tags(compact=False).get("tags", []), name, "tag")
+        item = _find_named_item(client.list_tags().get("tags", []), name, "tag")
         client.update_tag(item["id"], color=color)
         _clear_metadata_caches()
         console.print(f"[autumn.ok]Tag updated:[/] [autumn.note]{item['name']}[/]")
@@ -261,7 +237,7 @@ def tag_delete(name: str, yes: bool) -> None:
     """Delete a tag."""
     try:
         client = APIClient()
-        item = _find_named_item(client.list_tags(compact=False).get("tags", []), name, "tag")
+        item = _find_named_item(client.list_tags().get("tags", []), name, "tag")
         if not yes and not click.confirm(f"Delete tag '{item['name']}'?", default=False):
             console.print("[autumn.muted]Cancelled.[/]")
             return
@@ -296,63 +272,14 @@ def meta_audit(dry_run: bool) -> None:
     Useful after imports, manual database changes, or if totals seem incorrect.
     """
     try:
-        client = APIClient()
-        mode = "dry-run audit" if dry_run else "audit"
-        console.print(f"[dim]Running {mode} for project/subproject totals...[/]")
-
-        result = client.audit_totals(dry_run=dry_run)
-
-        if result.get("deprecated"):
-            message = result.get(
-                "message",
-                "Deprecated: totals are always derived from sessions now; "
-                "there is nothing to audit.",
-            )
-            console.print(f"[autumn.warn]{message}[/]")
-            return
-
-        if result.get("ok"):
-            projects = result.get("projects", {})
-            subprojects = result.get("subprojects", {})
-            changed_projects = result.get("changed_projects", [])
-            changed_subprojects = result.get("changed_subprojects", [])
-
-            console.print()
-            if result.get("dry_run") or dry_run:
-                console.print("[autumn.ok]Audit preview complete.[/]")
-            else:
-                console.print("[autumn.ok]Audit complete.[/]")
-            console.print()
-
-            # Projects summary
-            proj_count = projects.get("count", 0)
-            proj_changed = projects.get("changed", 0)
-            proj_delta = projects.get("delta", projects.get("delta_total", 0))
-
-            delta_sign = "+" if proj_delta >= 0 else ""
-            console.print(f"[autumn.label]Projects:[/] {proj_count} checked, {proj_changed} changed (delta: {delta_sign}{proj_delta:.1f} min)")
-
-            # Subprojects summary
-            sub_count = subprojects.get("count", 0)
-            sub_changed = subprojects.get("changed", 0)
-            sub_delta = subprojects.get("delta", subprojects.get("delta_total", 0))
-
-            delta_sign = "+" if sub_delta >= 0 else ""
-            console.print(f"[autumn.label]Subprojects:[/] {sub_count} checked, {sub_changed} changed (delta: {delta_sign}{sub_delta:.1f} min)")
-
-            _print_changed_projects(changed_projects)
-            _print_changed_subprojects(changed_subprojects)
-
-            if dry_run:
-                console.print()
-                console.print("[autumn.muted]Dry run only. No totals were saved.[/]")
-            else:
-                # Clear caches since totals may have changed
-                clear_cached_projects()
-                clear_cached_activity()
-        else:
-            console.print(f"[autumn.err]Error:[/] {result.get('error', 'Unknown error')}")
-            raise click.Abort()
+        APIClient()
     except APIError as e:
         console.print(f"[autumn.err]Error:[/] {e}")
         raise click.Abort()
+
+    mode = "dry-run audit" if dry_run else "audit"
+    console.print(f"[dim]Running {mode} for project/subproject totals...[/]")
+    console.print(
+        "[autumn.warn]Deprecated: totals are always derived from sessions now; "
+        "there is nothing to audit.[/]"
+    )
