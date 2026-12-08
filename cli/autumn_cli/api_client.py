@@ -800,8 +800,9 @@ class APIClient:
         project: Optional[str] = None,
         note: Optional[str] = None,
         allocations: Optional[List[Tuple[int, int]]] = None,
+        reading: Optional[float] = None,
     ) -> Dict:
-        """Stop the current timer."""
+        """Stop the current timer, optionally logging a reading of its project's number."""
         target = self._resolve_active_timer_target(session_id, project)
         end = datetime.now(timezone.utc).isoformat()
         data = {"end": end}
@@ -809,6 +810,8 @@ class APIClient:
             data["note"] = note
         if allocations is not None:
             data["subproject_allocations"] = self._allocation_payload(allocations)
+        if reading is not None:
+            data["reading"] = reading
         return self._request(
             "POST",
             f"/api/v2/timers/{target['id']}/stop/",
@@ -1045,8 +1048,9 @@ class APIClient:
         subprojects: Optional[List[str]] = None,
         note: Optional[str] = None,
         allocations: Optional[List[Tuple[int, int]]] = None,
+        reading: Optional[float] = None,
     ) -> Dict:
-        """Track a completed session."""
+        """Track a completed session, optionally with a reading of its project's number."""
         project_id = self._resolve_project_id(project)
         subproject_ids = None
         if allocations is None:
@@ -1069,6 +1073,8 @@ class APIClient:
             data["subproject_ids"] = subproject_ids
         if note:
             data["note"] = note
+        if reading is not None:
+            data["reading"] = reading
         return self._request(
             "POST", "/api/v2/sessions/", json=data, retry_safe=True
         )

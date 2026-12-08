@@ -41,3 +41,17 @@ def test_plan_option_parsing():
     values = projects.plan_values("2026-12-31", False, "90m", False, "Weight", "kg", "latest", 59, 67, False)
     assert values["estimate_minutes"] == 90
     assert values["metric"]["target_value"] == 67
+
+
+def test_stop_logs_a_reading(monkeypatch):
+    from autumn_cli.commands import timer
+
+    client = MagicMock()
+    client.get_timer_status.return_value = [{"id": 3, "project": {"name": "Gym"}}]
+    client.stop_timer.return_value = {"id": 3, "project": {"name": "Gym"}, "reading": {"name": "Weight", "unit": "kg", "value": 64.5}}
+    monkeypatch.setattr(timer, "APIClient", lambda: client)
+    monkeypatch.setattr(timer, "_running_project", lambda client, project: project)
+    result = CliRunner().invoke(timer.stop, ["Gym", "-r", "64.5"])
+    assert result.exit_code == 0, result.output
+    assert client.stop_timer.call_args.kwargs["reading"] == 64.5
+    assert "Weight: 64.5 kg" in result.output

@@ -10,6 +10,7 @@ from rich.markup import escape
 from ..api_client import APIClient, APIError
 from ..utils.console import console
 from ..utils.formatters import (
+    format_session_reading,
     format_datetime, format_duration_minutes, parse_utc_to_local,
     session_minutes, session_project_name, session_subproject_names,
 )
@@ -551,6 +552,7 @@ def _parse_on_date(raw: Optional[str]):
 @click.option("--for", "for_", help="Duration instead of positional DURATION (e.g. 45m, 1h30m)")
 @click.option("--on", "on_date", help="Day for time-only --start/--end (yesterday, monday, 2026-01-11)")
 @click.option("--note", "-n", help="Note for the session")
+@click.option("--reading", "-r", type=float, help="Log a reading of the project's tracked number (e.g. your weight)")
 @click.option("--pick", is_flag=True, help="Interactively pick project/subprojects")
 def track(
     project: Optional[str],
@@ -562,6 +564,7 @@ def track(
     for_: Optional[str],
     on_date: Optional[str],
     note: Optional[str],
+    reading: Optional[float],
     pick: bool,
 ):
     """Log time you already spent (a completed session).
@@ -617,6 +620,8 @@ def track(
             console.print(f"[autumn.warn]Warning:[/] {warning}")
 
         track_kwargs = {"allocations": allocations} if allocations is not None else {}
+        if reading is not None:
+            track_kwargs["reading"] = reading
         session = client.track_session(
             resolved_project,
             start_iso,
@@ -636,6 +641,8 @@ def track(
             f"[autumn.time]{end_iso[11:16]}[/][autumn.muted])[/]"
         )
         console.print(_format_session_id_line(session.get("id")))
+        if session.get("reading"):
+            console.print(format_session_reading(session["reading"]))
     except APIError as e:
         console.print(f"[autumn.err]Error:[/] {e}")
         raise click.Abort()

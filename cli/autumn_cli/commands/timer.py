@@ -10,6 +10,7 @@ from ..api_client import APIClient, APIError
 from ..utils.checkout import checkout_root, get_checkout_project, set_checkout_project
 from ..utils.console import console, err_console
 from ..utils.formatters import (
+    format_session_reading,
     format_duration_minutes, parse_utc_to_local, session_minutes,
     session_project_name, session_subproject_names,
 )
@@ -437,12 +438,14 @@ def start(
     "--split",
     help='Set the final subproject split (for example "api=60,frontend=40" or "even")',
 )
+@click.option("--reading", "-r", type=float, help="Log a reading of the project's tracked number (e.g. your weight)")
 def stop(
     project_arg: Optional[str],
     session_id: Optional[int],
     project: Optional[str],
     note: Optional[str],
     split: Optional[str],
+    reading: Optional[float],
 ):
     """Stop the newest running timer, or the one for PROJECT.
 
@@ -450,6 +453,7 @@ def stop(
     Examples:
       autumn stop
       autumn stop web -n "Shipped the fix"
+      autumn stop Gym -r 64.5
     """
     project = _merge_project(project_arg, project)
     try:
@@ -491,6 +495,8 @@ def stop(
                 )
 
         stop_kwargs = {"allocations": allocations} if allocations is not None else {}
+        if reading is not None:
+            stop_kwargs["reading"] = reading
         session = client.stop_timer(session_id, project, note, **stop_kwargs)
 
         duration = session_minutes(session)
@@ -506,6 +512,8 @@ def stop(
         console.print(_format_session_id_line(sid))
         if session.get("note"):
             console.print(f"[autumn.label]Note:[/] [autumn.note]{session.get('note')}[/]")
+        if session.get("reading"):
+            console.print(format_session_reading(session["reading"]))
     except APIError as e:
         console.print(f"[autumn.err]Error:[/] {e}")
         raise click.Abort()

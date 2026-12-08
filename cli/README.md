@@ -155,7 +155,7 @@ autumn delete-session last
 | Timers | `autumn start [project]` | Start a timer | `-s`, `-n`, `--for`, `--remind-in`, `--pick` |
 | | `autumn here <project>` | Link this Git checkout to a project | |
 | | `autumn status [project]` | Show running timers | `-p`, `-i` |
-| | `autumn stop [project]` | Stop a running timer | `-p`, `-i`, `-n`, `--split` |
+| | `autumn stop [project]` | Stop a running timer | `-p`, `-i`, `-n`, `--split`, `-r` |
 | | `autumn note <text...>` (`autumn n`) | Update a running timer's note | `-p`, `-i`, `--replace`, `--stamp`, `--no-stamp` |
 | | `autumn restart [project]` | Restart a running timer from now | `-p`, `-i` |
 | | `autumn resume` | Resume the last completed session's project | `--stop-current`, `--with-subprojects` |
@@ -265,6 +265,7 @@ needed. Record and manage readings, or mark a subproject done and reopen it:
 
 ```console
 autumn project readings add Gym 63.4 --note Morning
+autumn stop Gym -r 64.5                     # log a reading with the session you just finished (also on `track`)
 autumn project readings list Gym
 autumn project readings delete Gym 123
 autumn project sub-done Gym Warmup
