@@ -25,7 +25,7 @@ from ..config import (
 
 
 DEFAULT_TTL_SECONDS = 300  # 5 minutes
-CACHE_SCHEMA_VERSION = 3
+CACHE_SCHEMA_VERSION = 4
 
 
 @dataclass

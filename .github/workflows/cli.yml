@@ -68,7 +68,7 @@ jobs:
 
           output = Path("chart-smoke.png")
           render_pie_chart(
-              [{"name": "Autumn", "total_time": 60}],
+              [{"name": "Autumn", "total_minutes": 60}],
               save_path=str(output),
           )
           assert output.stat().st_size > 0

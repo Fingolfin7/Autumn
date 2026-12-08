@@ -9,7 +9,10 @@ from rich.markup import escape
 from ..api_client import APIClient, APIError
 from ..utils.checkout import checkout_root, get_checkout_project, set_checkout_project
 from ..utils.console import console, err_console
-from ..utils.formatters import format_duration_minutes, parse_utc_to_local
+from ..utils.formatters import (
+    format_duration_minutes, parse_utc_to_local, session_minutes,
+    session_project_name, session_subproject_names,
+)
 from ..utils.log_render import render_active_timers_list, format_subprojects_bracketed
 from ..utils.duration_parse import parse_duration_to_seconds
 from ..utils.datetime_parse import parse_user_datetime
@@ -52,13 +55,13 @@ def _running_project(client: APIClient, project: Optional[str]) -> Optional[str]
     if not project:
         return None
     try:
-        running = client.get_timer_status().get("sessions") or []
+        running = client.get_timer_status()
     except APIError:
         running = []
     names = [
-        {"name": session.get("p") or session.get("project")}
+        {"name": session_project_name(session)}
         for session in running
-        if session.get("p") or session.get("project")
+        if session_project_name(session)
     ]
     result = resolve_project_param(project=project, projects=names, partial=True)
     if result.warning is None:
@@ -81,7 +84,7 @@ def _merge_project(project_arg: Optional[str], project: Optional[str]) -> Option
 
 def _print_auto_stop_line(session: dict) -> None:
     """Print server-provided auto-stop timing in the local timezone."""
-    stop_at_raw = session.get("stop_at") or session.get("auto_stop_at")
+    stop_at_raw = session.get("auto_stop_at")
     stop_at = parse_utc_to_local(stop_at_raw) if stop_at_raw else None
     if stop_at is None:
         return
@@ -104,7 +107,7 @@ def here(project: str) -> None:
         raise click.ClickException("Run 'autumn here PROJECT' inside a Git checkout.")
 
     client = APIClient()
-    projects = client.list_projects_flat(compact=False).get("projects", [])
+    projects = client.list_projects()
     result = resolve_project_param(project=project, projects=projects, partial=True)
     if result.warning or not result.value:
         raise click.ClickException(
@@ -264,8 +267,7 @@ def start(
         subprojects_list = None
         if subprojects:
             try:
-                known_subs_res = client.list_subprojects(resolved_project)
-                known_subs = known_subs_res.get("subprojects", []) if isinstance(known_subs_res, dict) else known_subs_res
+                known_subs = client.list_subprojects(resolved_project)
             except APIError:
                 known_subs = []
             resolved_subs, sub_warnings = resolve_subproject_params(
@@ -285,19 +287,15 @@ def start(
             if stop_after_minutes is not None
             else {}
         )
-        result = client.start_timer(
+        session = client.start_timer(
             resolved_project,
             subprojects_list,
             note,
             **start_kwargs,
         )
 
-        if not result.get("ok"):
-            raise click.ClickException(result.get("error", "Unknown error"))
-
-        session = result.get("session", {})
         session_id = session.get("id")
-        subs = session.get("subs") or session.get("subprojects") or []
+        subs = session_subproject_names(session)
 
         console.print("[autumn.ok]Timer started.[/]", highlight=True)
         console.print(f"Started {_format_project_with_subs(resolved_project, list(subs))}")
@@ -332,88 +330,18 @@ def start(
         poll_client = APIClient()
 
         def _is_session_active() -> bool:
-            """Check if the started session is still active (exists & running).
-
-            The status endpoint has two shapes:
-
-            1) Filtered by session_id: returns
-               {"ok": true, "session": {"id": ..., "active": true, "end": null, ...}}
-
-            2) Unfiltered: returns
-               {"ok": true, "active": <count>, "sessions": [ ... ]}
-
-            We support both.
-            """
             try:
-                st = poll_client.get_timer_status(session_id=session_id)
-                if not st.get("ok"):
-                    return False
-
-                # Preferred: single-session shape
-                one = st.get("session")
-                if isinstance(one, dict):
-                    try:
-                        if int(one.get("id")) != int(session_id):
-                            return False
-                    except (ValueError, TypeError):
-                        # If we can't compare ids, fall back to active flag
-                        pass
-
-                    active_flag = one.get("active")
-                    if active_flag is not None:
-                        return bool(active_flag)
-
-                    # Fallback: consider active if end is null
-                    return one.get("end") in (None, "")
-
-                # Fallback: multi-session shape
-                sessions = st.get("sessions")
-                if isinstance(sessions, list):
-                    for s in sessions:
-                        sid = s.get("id") if isinstance(s, dict) else None
-                        try:
-                            if sid is not None and int(sid) == int(session_id):
-                                # Some payloads may include an active flag.
-                                if "active" in s:
-                                    return bool(s.get("active"))
-                                return True
-                        except (ValueError, TypeError):
-                            continue
-                    return False
-
-                # Last-resort fallback
-                return bool(st.get("active", 0))
-
+                timers = poll_client.get_timer_status(session_id=session_id)
+                return any(timer.get("active") for timer in timers)
             except APIError:
-                # If the check fails, be conservative and keep running.
+                # A temporary API failure should not stop reminders.
                 return True
 
-        # Helpers
         def _elapsed_str() -> str:
             try:
-                st = poll_client.get_timer_status(session_id=session_id)
-                if not st.get("ok"):
-                    return "?"
-
-                one = st.get("session")
-                if isinstance(one, dict):
-                    mins = one.get("elapsed") or one.get("dur") or 0
-                    return format_duration_minutes(mins)
-
-                sessions = st.get("sessions") or []
-                if sessions:
-                    chosen = None
-                    for s in sessions:
-                        sid = s.get("id")
-                        try:
-                            if sid is not None and int(sid) == int(session_id):
-                                chosen = s
-                                break
-                        except (ValueError, TypeError):
-                            continue
-                    s0 = chosen or sessions[0]
-                    mins = s0.get("elapsed") or s0.get("dur") or 0
-                    return format_duration_minutes(mins)
+                timers = poll_client.get_timer_status(session_id=session_id)
+                if timers:
+                    return format_duration_minutes(timers[0].get("elapsed_minutes") or 0)
             except APIError:
                 pass
             return "?"
@@ -535,8 +463,7 @@ def stop(
             project = _running_project(client, project)
         allocations = None
         if split_spec is not None:
-            status_result = client.get_timer_status(session_id, project)
-            active_sessions = status_result.get("sessions") or []
+            active_sessions = client.get_timer_status(session_id, project)
             if not active_sessions:
                 raise APIError("No active timer found.")
             target = max(
@@ -546,7 +473,7 @@ def stop(
                     int(session.get("id") or 0),
                 ),
             )
-            target_project = target.get("p") or target.get("project") or project
+            target_project = session_project_name(target) or project
             if not target_project:
                 raise APIError("Could not determine the timer's project.")
             subprojects_list, allocations, warnings = resolve_split_selection(
@@ -554,7 +481,7 @@ def stop(
                 target_project,
                 (),
                 split_spec,
-                even_fallback=target.get("subs") or target.get("subprojects") or [],
+                even_fallback=session_subproject_names(target),
             )
             for warning in warnings:
                 console.print(f"[autumn.warn]Warning:[/] {warning}")
@@ -564,26 +491,21 @@ def stop(
                 )
 
         stop_kwargs = {"allocations": allocations} if allocations is not None else {}
-        result = client.stop_timer(session_id, project, note, **stop_kwargs)
+        session = client.stop_timer(session_id, project, note, **stop_kwargs)
 
-        if result.get("ok"):
-            session = result.get("session", {})
-            duration = result.get("duration", session.get("elapsed", 0))
-            sess_project = session.get("p") or session.get("project") or project or ""
-            sid = session.get("id") or session_id
+        duration = session_minutes(session)
+        sess_project = session_project_name(session) or project or ""
+        sid = session.get("id") or session_id
 
-            console.print("[autumn.ok]Timer stopped.[/]", highlight=True)
-            console.print(
-                f"Stopped [autumn.project]{sess_project}[/] "
-                f"{format_subprojects_bracketed(session)}, "
-                f"[autumn.duration]{format_duration_minutes(duration)}[/]"
-            )
-            console.print(_format_session_id_line(sid))
-            if session.get("note"):
-                console.print(f"[autumn.label]Note:[/] [autumn.note]{session.get('note')}[/]")
-
-        else:
-            raise click.ClickException(result.get("error", "Unknown error"))
+        console.print("[autumn.ok]Timer stopped.[/]", highlight=True)
+        console.print(
+            f"Stopped [autumn.project]{sess_project}[/] "
+            f"{format_subprojects_bracketed(session)}, "
+            f"[autumn.duration]{format_duration_minutes(duration)}[/]"
+        )
+        console.print(_format_session_id_line(sid))
+        if session.get("note"):
+            console.print(f"[autumn.label]Note:[/] [autumn.note]{session.get('note')}[/]")
     except APIError as e:
         console.print(f"[autumn.err]Error:[/] {e}")
         raise click.Abort()
@@ -600,20 +522,16 @@ def status(project_arg: Optional[str], session_id: Optional[int], project: Optio
         client = APIClient()
         if project and session_id is None:
             project = _running_project(client, project)
-        result = client.get_timer_status(session_id, project)
+        sessions = client.get_timer_status(session_id, project)
 
-        if result.get("ok"):
-            active_count = result.get("active", 0)
-            sessions = result.get("sessions", [])
+        active_count = len(sessions)
 
-            if active_count == 0:
-                console.print("[autumn.muted]No active timers.[/]", highlight=True)
-                return
+        if active_count == 0:
+            console.print("[autumn.muted]No active timers.[/]", highlight=True)
+            return
 
-            console.print(f"[autumn.label]Active timers:[/] [autumn.ok]{active_count}[/]", highlight=True)
-            console.print(render_active_timers_list(sessions))
-        else:
-            raise click.ClickException(result.get("error", "Unknown error"))
+        console.print(f"[autumn.label]Active timers:[/] [autumn.ok]{active_count}[/]", highlight=True)
+        console.print(render_active_timers_list(sessions))
     except APIError as e:
         console.print(f"[autumn.err]Error:[/] {e}")
         raise click.Abort()
@@ -633,19 +551,14 @@ def restart(project_arg: Optional[str], session_id: Optional[int], project: Opti
         client = APIClient()
         if session_id is None:
             project = _running_project(client, project)
-        result = client.restart_timer(session_id, project)
+        session = client.restart_timer(session_id, project)
 
-        if result.get("ok"):
-            session = result.get("session", {})
-            console.print("[autumn.ok]Timer restarted.[/]", highlight=True)
-            console.print(f"[autumn.label]Session ID:[/] [autumn.id]{session.get('id')}[/]")
-            console.print(
-                f"[autumn.label]Project:[/] [autumn.project]{session.get('p') or session.get('project') or project or ''}[/]"
-            )
-            _print_auto_stop_line(session)
-
-        else:
-            raise click.ClickException(result.get("error", "Unknown error"))
+        console.print("[autumn.ok]Timer restarted.[/]", highlight=True)
+        console.print(f"[autumn.label]Session ID:[/] [autumn.id]{session.get('id')}[/]")
+        console.print(
+            f"[autumn.label]Project:[/] [autumn.project]{session_project_name(session) or project or ''}[/]"
+        )
+        _print_auto_stop_line(session)
     except APIError as e:
         console.print(f"[autumn.err]Error:[/] {e}")
         raise click.Abort()
@@ -673,7 +586,7 @@ def discard(
         client = APIClient()
         if session_id is None:
             project = _running_project(client, project)
-        running = client.get_timer_status(session_id, project).get("sessions") or []
+        running = client.get_timer_status(session_id, project)
         if not running:
             raise APIError("No active timer found.")
         target = max(
@@ -682,20 +595,16 @@ def discard(
         )
         if not yes:
             console.print(
-                f"Discard the running timer for [autumn.project]{target.get('p') or ''}[/] "
-                f"([autumn.duration]{format_duration_minutes(target.get('elapsed') or 0)}[/], "
+                f"Discard the running timer for [autumn.project]{session_project_name(target) or ''}[/] "
+                f"([autumn.duration]{format_duration_minutes(session_minutes(target) or 0)}[/], "
                 f"#[autumn.id]{target.get('id')}[/])? It will not be saved."
             )
             if not click.confirm("Discard?", default=False):
                 console.print("[autumn.muted]Cancelled.[/]")
                 return
-        result = client.delete_timer(int(target["id"]))
+        deleted_id = client.delete_timer(int(target["id"]))
 
-        if result.get("ok"):
-            deleted_id = result.get("deleted")
-            console.print(f"[autumn.warn]Timer discarded[/] (Session ID: {deleted_id})", highlight=True)
-        else:
-            raise click.ClickException(result.get("error", "Unknown error"))
+        console.print(f"[autumn.warn]Timer discarded[/] (Session ID: {deleted_id})", highlight=True)
     except APIError as e:
         console.print(f"[autumn.err]Error:[/] {e}")
         raise click.Abort()

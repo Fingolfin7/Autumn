@@ -36,25 +36,6 @@ def _resource(
     }
 
 
-def _compact(*, active=True):
-    return {
-        "id": 21,
-        "version": 4,
-        "p": "Deep Work",
-        "pid": 8,
-        "subs": ["Build"],
-        "subproject_allocations": [
-            {"subproject_id": 31, "name": "Build", "allocation_bp": 10000}
-        ],
-        "start": "2026-07-16T08:00:00+00:00",
-        "end": None if active else "2026-07-16T08:45:00+00:00",
-        "stop_at": "2026-07-16T09:00:00+00:00" if active else None,
-        "active": active,
-        "elapsed": 12.5 if active else 45.0,
-        "note": "Focus",
-    }
-
-
 @pytest.fixture
 def client():
     return APIClient(
@@ -62,14 +43,14 @@ def client():
     )
 
 
-def test_get_timer_status_uses_v2_and_translates_exact_legacy_shape(client, monkeypatch):
+def test_get_timer_status_filters_timer_ids_and_casefolds_project_names(client, monkeypatch):
     request = MagicMock(return_value={"count": 1, "timers": [_resource()]})
     monkeypatch.setattr(client, "_request", request)
 
     result = client.get_timer_status(session_id=21, project="deep work")
 
     request.assert_called_once_with("GET", "/api/v2/timers/")
-    assert result == {"ok": True, "active": 1, "sessions": [_compact()]}
+    assert result == [_resource()]
 
 
 def test_stop_timer_fetches_newest_then_sends_if_match(client, monkeypatch):
@@ -93,7 +74,7 @@ def test_stop_timer_fetches_newest_then_sends_if_match(client, monkeypatch):
             headers={"If-Match": "4"},
         ),
     ]
-    assert result == {"ok": True, "session": _compact(active=False), "duration": 45.0}
+    assert result == stopped
 
 
 def test_restart_timer_uses_detail_version_and_is_not_retry_safe(client, monkeypatch):
@@ -111,14 +92,14 @@ def test_restart_timer_uses_detail_version_and_is_not_retry_safe(client, monkeyp
             headers={"If-Match": "4"},
         ),
     ]
-    assert result == {"ok": True, "session": _compact()}
+    assert result == _resource()
 
 
 def test_delete_timer_uses_v2_and_fetched_version(client, monkeypatch):
     request = MagicMock(side_effect=[{"count": 1, "timers": [_resource()]}, {}])
     monkeypatch.setattr(client, "_request", request)
 
-    assert client.delete_timer(21) == {"ok": True, "deleted": 21}
+    assert client.delete_timer(21) == 21
     assert request.call_args_list == [
         call("GET", "/api/v2/timers/"),
         call(
@@ -134,7 +115,7 @@ def test_delete_absent_timer_still_calls_idempotent_v2_delete(client, monkeypatc
     request = MagicMock(side_effect=[{"count": 0, "timers": []}, {}])
     monkeypatch.setattr(client, "_request", request)
 
-    assert client.delete_timer(999) == {"ok": True, "deleted": 999}
+    assert client.delete_timer(999) == 999
     request.assert_has_calls(
         [
             call("GET", "/api/v2/timers/"),
@@ -147,7 +128,7 @@ def test_delete_absent_timer_still_calls_idempotent_v2_delete(client, monkeypatc
     )
 
 
-def test_track_session_uses_ids_uuid_utc_instants_and_legacy_shape(client, monkeypatch):
+def test_track_session_uses_ids_uuid_utc_instants(client, monkeypatch):
     monkeypatch.setattr(client, "_resolve_project_id", lambda name: 8)
     monkeypatch.setattr(
         client,
@@ -178,7 +159,7 @@ def test_track_session_uses_ids_uuid_utc_instants_and_legacy_shape(client, monke
         "uuid": ANY,
     }
     assert datetime.fromisoformat(payload["start"]).utcoffset().total_seconds() == 0
-    assert result == {"ok": True, "session": _compact(active=False)}
+    assert result == _resource(active=False)
 
 
 def test_track_session_preserves_legacy_date_format_and_cross_midnight(client, monkeypatch):
@@ -228,22 +209,7 @@ def test_edit_session_gets_version_then_patches_v2(client, monkeypatch):
             headers={"If-Match": "4"},
         ),
     ]
-    assert result["session"]["p"] == "Planning"
-    assert result["session"]["elapsed"] == 45.0
-    assert set(result["session"]) == {
-        "id",
-        "p",
-        "pid",
-        "subs",
-        "start",
-        "end",
-        "stop_at",
-        "active",
-        "elapsed",
-        "note",
-        "version",
-        "subproject_allocations",
-    }
+    assert result == edited
 
 
 def test_edit_session_appends_note_in_place(client, monkeypatch):
@@ -259,17 +225,7 @@ def test_edit_session_appends_note_in_place(client, monkeypatch):
         "note": "Existing context\n\nFollow-up"
     }
     assert request.call_args_list[1].kwargs["headers"] == {"If-Match": "4"}
-    assert result["session"]["id"] == 21
-
-
-def test_delete_session_uses_retry_safe_v2_delete(client, monkeypatch):
-    request = MagicMock(return_value={})
-    monkeypatch.setattr(client, "_request", request)
-
-    assert client.delete_session(21) == {"ok": True, "deleted": 21}
-    request.assert_called_once_with(
-        "DELETE", "/api/v2/sessions/21", retry_safe=True
-    )
+    assert result["id"] == 21
 
 
 def test_project_and_subproject_name_resolution_uses_v2_resources(client, monkeypatch):

@@ -174,16 +174,16 @@ def cli(ctx: click.Context, account: str | None):
     if ctx.invoked_subcommand is None:
         try:
             client = APIClient()
-            me = client.get_cached_me(ttl_seconds=3600, refresh=False).get("user", {})
+            me = client.get_cached_me(ttl_seconds=3600, refresh=False)
             username = (me.get("username") or "there").strip() or "there"
             base_url = get_base_url()
 
             # Get recent activity (best-effort, cached)
             activity = None
             try:
-                activity = client.get_recent_activity_snippet(
-                    ttl_seconds=600, refresh=False
-                )
+                from .utils.recent_activity_cache import get_recent_activity_snippet
+
+                activity = get_recent_activity_snippet(client)
             except APIError:
                 pass
 
@@ -278,7 +278,7 @@ def setup(api_key: str, base_url: str):
     account_name = None
     try:
         client = APIClient(api_key=api_key, base_url=base_url)
-        me = client.get_cached_me(ttl_seconds=0, refresh=True).get("user", {})
+        me = client.get_cached_me(ttl_seconds=0, refresh=True)
         account_name = save_account(
             account_name=derive_account_name(
                 username=me.get("username"),
@@ -416,7 +416,7 @@ def login(username: str, password: str, base_url: str):
 
     # Validate by calling the v2 identity endpoint.
     try:
-        me = client.get_cached_me(ttl_seconds=0, refresh=True).get("user", {})
+        me = client.get_cached_me(ttl_seconds=0, refresh=True)
         account_name = save_account(
             account_name=derive_account_name(
                 username=me.get("username"),
@@ -494,7 +494,7 @@ def auth_switch(account_name: str):
 
     try:
         client = APIClient()
-        me = client.get_cached_me(ttl_seconds=0, refresh=True).get("user", {})
+        me = client.get_cached_me(ttl_seconds=0, refresh=True)
         click.echo(
             f"Switched to {account_name} ({me.get('username') or me.get('email') or 'unknown user'})."
         )

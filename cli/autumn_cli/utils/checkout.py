@@ -38,7 +38,7 @@ def _bindings() -> dict:
 def _account_key(client: APIClient) -> str:
     # Use the server's identity so environment overrides, account renames
     # and token rotations cannot apply another user's checkout binding.
-    user_id = client.get_me().get("id")
+    user_id = (client.get_me().get("user") or {}).get("id")
     if user_id is None:
         raise APIError("AutumnWeb returned no account ID.")
     return str(user_id)

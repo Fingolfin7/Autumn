@@ -83,9 +83,9 @@ def garden(project, at, show_all, limit, page, season, hemisphere, species, widt
             data = client.export_data()
             # Export v2 preserves session UUIDs but omits project IDs. A small
             # second GET supplies identities so renaming a project keeps its tree.
-            metadata = client.list_projects_flat(compact=False)
+            metadata = client.list_projects()
             identities = {
-                item["name"]: item["id"] for item in metadata.get("projects", [])
+                item["name"]: item["id"] for item in metadata
                 if isinstance(item, dict) and item.get("id") is not None and item.get("name")
             }
         # A naive local "now" lets each historical timestamp resolve through

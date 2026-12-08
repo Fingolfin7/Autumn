@@ -7,6 +7,7 @@ from rich.markup import escape
 
 from ..api_client import APIClient, APIError
 from ..utils.console import console
+from ..utils.formatters import session_project_name, session_subproject_names
 
 
 @click.command("resume")
@@ -27,50 +28,39 @@ def resume(stop_current: bool, with_subprojects: bool) -> None:
     try:
         client = APIClient()
 
-        status = client.get_timer_status()
-        if not status.get("ok"):
-            raise APIError(status.get("error") or "Could not check for running timers.")
+        timers = client.get_timer_status()
 
         timer_id = None
-        if status.get("active", 0):
+        if timers:
             if not stop_current:
                 raise APIError(
                     "An active timer is running. Use --stop-current to stop it before resuming."
                 )
             # Remember the same timer a bare stop would select.
-            timer_id = client.newest_timer(status.get("sessions") or []).get("id")
+            timer_id = client.newest_timer(timers).get("id")
             if timer_id is None:
                 raise APIError("Could not identify the current timer.")
 
         # Select the completed session before the running one can enter history.
-        result = client.search_sessions(limit=1, ordering="newest")
-        if result.get("ok") is False:
-            raise APIError(result.get("error") or "Could not read saved sessions.")
-        logs = result.get("sessions", [])
+        logs = client.search_sessions(limit=1, ordering="newest")
         if not logs:
             raise APIError("No saved sessions found to resume.")
 
         s0 = logs[0]
-        project = s0.get("p") or s0.get("project")
+        project = session_project_name(s0)
         if not project:
             raise APIError("Could not determine last project.")
 
         subprojects = None
         if with_subprojects:
-            subprojects = s0.get("subs") or s0.get("subprojects") or None
+            subprojects = session_subproject_names(s0) or None
 
         if timer_id is not None:
-            stopped = client.stop_timer(session_id=timer_id)
-            if not stopped.get("ok"):
-                raise APIError(stopped.get("error") or "Failed to stop the current timer.")
+            client.stop_timer(session_id=timer_id)
             stopped_timer_id = timer_id
 
-        started = client.start_timer(project, subprojects=subprojects)
-        if started.get("ok"):
-            sess = started.get("session", {})
-            console.print(f"[autumn.ok]Resumed[/] [autumn.project]{escape(project)}[/] (Session ID: {sess.get('id')})")
-        else:
-            raise APIError(started.get("error", "Failed to resume"))
+        session = client.start_timer(project, subprojects=subprojects)
+        console.print(f"[autumn.ok]Resumed[/] [autumn.project]{escape(project)}[/] (Session ID: {session.get('id')})")
 
     except APIError as e:
         if stopped_timer_id is not None:

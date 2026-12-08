@@ -1,6 +1,7 @@
 """Comparison chart types: radar, histogram, bubble."""
 
-from typing import List, Dict, Optional
+from datetime import datetime, timezone
+from typing import Any, List, Dict, Optional
 import matplotlib.pyplot as plt
 import numpy as np
 
@@ -19,9 +20,7 @@ def render_histogram_chart(
     durations = []
 
     for s in sessions:
-        duration_minutes = (
-            s.get("duration_minutes") or s.get("duration") or s.get("dur")
-        )
+        duration_minutes = s.get("duration_minutes")
         if duration_minutes is not None and duration_minutes > 0:
             durations.append(duration_minutes)
 
@@ -89,8 +88,22 @@ def render_histogram_chart(
     plt.close()
 
 
+def _days_since_project_activity(resource: Dict[str, Any]) -> int:
+    """Count calendar days since the last activity for the radar chart."""
+    value = resource.get("last_activity") or resource.get("start_date")
+    if not value:
+        return 0
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return 0
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return max(0, (datetime.now(timezone.utc).date() - parsed.date()).days)
+
 def render_radar_chart(
-    projects_data: List[Dict], title: Optional[str] = None, save_path: Optional[str] = None
+    projects_data: List[Dict], subproject_counts: Dict,
+    title: Optional[str] = None, save_path: Optional[str] = None
 ):
     """Render a radar/spider chart comparing top projects across dimensions."""
     if not projects_data:
@@ -98,7 +111,7 @@ def render_radar_chart(
         return
 
     # Sort by total time and take top 5
-    sorted_projects = sorted(projects_data, key=lambda x: x.get("total_time", 0), reverse=True)[:5]
+    sorted_projects = sorted(projects_data, key=lambda x: x.get("total_minutes") or 0, reverse=True)[:5]
 
     if not sorted_projects:
         print("No projects to display.")
@@ -109,10 +122,10 @@ def render_radar_chart(
     num_dims = len(dimensions)
 
     # Normalize values to 0-1 scale
-    max_time = max(p.get("total_time", 1) for p in sorted_projects) or 1
-    max_sessions = max(p.get("session_count", 1) for p in sorted_projects) or 1
-    max_subprojects = max(p.get("subproject_count", 1) for p in sorted_projects) or 1
-    max_days = max(p.get("days_since_update", 1) for p in sorted_projects) or 1
+    max_time = max(p.get("total_minutes") or 0 for p in sorted_projects) or 1
+    max_sessions = max(p.get("session_count") or 0 for p in sorted_projects) or 1
+    max_subprojects = max(subproject_counts[p.get("id")] for p in sorted_projects) or 1
+    max_days = max(_days_since_project_activity(p) for p in sorted_projects) or 1
 
     # Calculate angles for radar
     angles = [n / float(num_dims) * 2 * np.pi for n in range(num_dims)]
@@ -124,20 +137,20 @@ def render_radar_chart(
         name = project.get("name", "Unknown")
 
         # Normalize values
-        time_norm = project.get("total_time", 0) / max_time
-        sessions_norm = project.get("session_count", 0) / max_sessions
+        time_norm = (project.get("total_minutes") or 0) / max_time
+        sessions_norm = (project.get("session_count") or 0) / max_sessions
 
         # Calculate average session length
-        total_time = project.get("total_time", 0)
+        total_time = (project.get("total_minutes") or 0)
         session_count = project.get("session_count", 1) or 1
         avg_length = total_time / session_count
         max_avg = max_time / max(1, max_sessions / len(sorted_projects))
         avg_norm = min(avg_length / max(max_avg, 1), 1)
 
-        subprojects_norm = project.get("subproject_count", 0) / max_subprojects
+        subprojects_norm = subproject_counts[project.get("id")] / max_subprojects
 
         # Recency: lower days = higher score
-        days = project.get("days_since_update", max_days)
+        days = _days_since_project_activity(project)
         recency_norm = 1 - (days / max_days) if max_days > 0 else 1
 
         values = [time_norm, sessions_norm, avg_norm, subprojects_norm, recency_norm]
@@ -175,7 +188,7 @@ def render_tag_bubble_chart(
         return
 
     # Filter tags with data
-    valid_tags = [t for t in tag_data if t.get("total_time", 0) > 0]
+    valid_tags = [t for t in tag_data if t.get("total_minutes", 0) > 0]
 
     if not valid_tags:
         print("No tags with tracked time to display.")
@@ -192,7 +205,7 @@ def render_tag_bubble_chart(
     for i, tag in enumerate(valid_tags):
         name = tag.get("name", "Unknown")
         project_count = tag.get("project_count", 0)
-        total_hours = tag.get("total_time", 0) / 60.0
+        total_hours = tag.get("total_minutes", 0) / 60.0
 
         # Average time per project for bubble size
         avg_per_project = total_hours / max(project_count, 1)

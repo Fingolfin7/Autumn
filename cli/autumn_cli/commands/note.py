@@ -10,6 +10,7 @@ from rich.markup import escape as rich_escape
 
 from ..api_client import APIClient, APIError
 from ..utils.console import console
+from ..utils.formatters import session_project_name
 
 
 def _newest_session(sessions: Iterable[Dict]) -> Dict:
@@ -31,7 +32,7 @@ def _get_target(
     project: Optional[str],
 ) -> Dict:
     result = client.get_timer_status(session_id=session_id, project=project)
-    return _newest_session(result.get("sessions") or [])
+    return _newest_session(result)
 
 
 def _compose_note(
@@ -93,8 +94,7 @@ def note(
                 hhmm=datetime.now().astimezone().strftime("%H:%M"),
             )
             try:
-                result = client.update_timer_note(target_id, new_note, int(version))
-                updated = result.get("session") or {}
+                updated = client.update_timer_note(target_id, new_note, int(version))
                 break
             except APIError as error:
                 if error.code != "version_conflict" or attempt == 1:
@@ -102,10 +102,8 @@ def note(
                 target = _get_target(client, target_id, None)
 
         project_name = (
-            updated.get("p")
-            or updated.get("project")
-            or target.get("p")
-            or target.get("project")
+            session_project_name(updated)
+            or session_project_name(target)
             or project
             or ""
         )

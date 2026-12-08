@@ -174,15 +174,15 @@ def test_resume_selects_history_before_stopping_the_original_timer(
     runner, monkeypatch, with_subprojects
 ):
     actions = []
-    status = {"ok": True, "active": 2, "sessions": [
+    status = [
         {"id": 30, "start": "2026-11-24T10:20:00Z"},
         {"id": 40, "start": "2026-11-24T10:30:00Z"},
-    ]}
+    ]
 
     def search(client, *, limit, ordering):
         assert (limit, ordering) == (1, "newest")
         actions.append("search")
-        return {"sessions": [{"project": "Previous", "subprojects": ["Research"]}]}
+        return [{"project": {"name": "Previous"}, "subproject_allocations": [{"name": "Research"}]}]
 
     def stop(client, *, session_id):
         actions.append(("stop", session_id))
@@ -190,7 +190,7 @@ def test_resume_selects_history_before_stopping_the_original_timer(
 
     def start(client, project, subprojects):
         actions.append(("start", project, subprojects))
-        return {"ok": True, "session": {"id": 50}}
+        return {"id": 50}
 
     monkeypatch.setattr(APIClient, "get_timer_status", lambda client: status)
     monkeypatch.setattr(APIClient, "search_sessions", search)
@@ -213,12 +213,12 @@ def test_resume_selects_history_before_stopping_the_original_timer(
 def test_resume_leaves_the_timer_running_when_history_cannot_be_selected(
     runner, monkeypatch, history, message
 ):
-    status = {"ok": True, "active": 1, "sessions": [{"id": 40}]}
+    status = [{"id": 40}]
 
     def search(client, **kwargs):
         if isinstance(history, APIError):
             raise history
-        return {"sessions": history}
+        return history
 
     def unexpected_write(*args, **kwargs):
         pytest.fail("A history lookup failure must leave the timer running.")
@@ -234,18 +234,19 @@ def test_resume_leaves_the_timer_running_when_history_cannot_be_selected(
 
 
 def test_resume_does_not_start_when_stopping_the_current_timer_fails(runner, monkeypatch):
-    status = {"ok": True, "active": 1, "sessions": [{"id": 40}]}
+    status = [{"id": 40}]
 
     def unexpected_start(*args, **kwargs):
         pytest.fail("A stop failure must abort the resume.")
 
     monkeypatch.setattr(APIClient, "get_timer_status", lambda client: status)
     monkeypatch.setattr(
-        APIClient, "search_sessions", lambda client, **kwargs: {"sessions": [{"project": "Previous"}]}
+        APIClient, "search_sessions", lambda client, **kwargs: [{"project": {"name": "Previous"}}]
     )
-    monkeypatch.setattr(
-        APIClient, "stop_timer", lambda client, **kwargs: {"ok": False, "error": "Cannot stop timer."}
-    )
+    def stop(client, **kwargs):
+        raise APIError("Cannot stop timer.")
+
+    monkeypatch.setattr(APIClient, "stop_timer", stop)
     monkeypatch.setattr(APIClient, "start_timer", unexpected_start)
 
     result = runner.invoke(cli, ["resume", "--stop-current"])

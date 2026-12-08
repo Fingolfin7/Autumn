@@ -1,11 +1,11 @@
 """Project commands for Autumn CLI."""
 
 import click
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from ..utils.duration_parse import parse_duration_to_seconds
-from typing import Optional
+from typing import Any, Dict, List, Optional
 from ..api_client import APIClient, APIError
-from ..utils.formatters import projects_tables, subprojects_table
+from ..utils.formatters import average_session_minutes, projects_tables, subproject_tally_rows, subprojects_table
 from ..utils.console import console
 from ..utils.projects_cache import clear_cached_projects
 from ..utils.meta_cache import clear_cached_snapshot
@@ -23,6 +23,44 @@ def _resolve_excluded_projects(client: APIClient, exclude: tuple) -> Optional[li
     if not exclude:
         return None
     return [resolve_project_name(client, project) for project in exclude]
+
+
+def _parse_window_date(value: Optional[str]) -> Optional[datetime]:
+    if not value:
+        return None
+    for fmt in ("%Y-%m-%d", "%m-%d-%Y"):
+        try:
+            return datetime.strptime(value, fmt)
+        except ValueError:
+            continue
+    raise APIError(f"Unrecognized date: {value!r} (use YYYY-MM-DD)")
+
+
+def _filter_project_window(
+    resources: List[Dict[str, Any]],
+    start_date: Optional[str],
+    end_date: Optional[str],
+) -> List[Dict[str, Any]]:
+    """Keep projects that started within the window and were last active by end + 1 day."""
+    start = _parse_window_date(start_date)
+    end = _parse_window_date(end_date)
+    if end is not None:
+        end = end + timedelta(days=1)
+
+    kept = []
+    for resource in resources:
+        project_start = _parse_window_date(resource.get("start_date"))
+        last_activity = _parse_window_date(
+            resource.get("last_activity") or resource.get("start_date")
+        )
+        if project_start is None:
+            continue
+        if start is not None and project_start < start:
+            continue
+        if end is not None and (last_activity is None or last_activity > end):
+            continue
+        kept.append(resource)
+    return kept
 
 
 def _split_tags(values) -> list[str]:
@@ -147,22 +185,16 @@ def projects_list(
             search_status = None if status == "all" else status
             related_kwargs = {"related": True} if related else {}
             if excluded_projects:
-                result = client.list_projects_flat(
+                projects = client.list_projects(
                     status=search_status,
                     search=search,
                     exclude=excluded_projects,
-                    compact=False,
                     **related_kwargs,
                 )
             else:
-                result = client.search_projects(
+                projects = client.search_projects(
                     search, status=search_status, **related_kwargs
                 )
-            if isinstance(result, list):
-                projects = result
-            else:
-                projects = result.get("projects", [])
-
             if related and client.related_search_status() == "unavailable":
                 console.print(
                     "[autumn.muted]Related matches were unavailable (they need AI "
@@ -181,7 +213,7 @@ def projects_list(
                 table.add_column("Description")
 
             for proj in projects:
-                name = proj.get("name") or proj.get("project")
+                name = proj.get("name")
                 proj_status = proj.get("status", "")
                 description = proj.get("description", "") if desc else None
 
@@ -221,23 +253,17 @@ def projects_list(
             tags=list(tag) if tag else None, known_tags=tags_payload
         )
 
-        result = client.list_projects_grouped(
-            start_date=start_date,
-            end_date=end_date,
+        projects = client.list_projects(
             context=ctx_res.value,
             tags=tag_resolved or None,
             exclude=excluded_projects,
         )
+        if start_date or end_date:
+            projects = _filter_project_window(projects, start_date, end_date)
+        if status != "all":
+            projects = [item for item in projects if item.get("status") == status]
 
-        projects_data = result.get("projects", {})
-        summary = result.get("summary", {})
-
-        # Filter by status if requested (use "all" to show every type)
-        if status and status != "all":
-            filtered_projects = {status: projects_data.get(status, [])}
-            result["projects"] = filtered_projects
-
-        tables = projects_tables(result, show_descriptions=desc)
+        tables = projects_tables(projects, show_descriptions=desc)
 
         if not tables:
             console.print("[dim]No projects found.[/]")
@@ -271,11 +297,7 @@ def subprojects(project: Optional[str], desc: bool, search: Optional[str]):
 
         # If search is provided, use the search endpoint
         if search:
-            result = client.search_subprojects(resolved_project, search)
-            if isinstance(result, list):
-                subs = result
-            else:
-                subs = result.get("subprojects", [])
+            subs = client.search_subprojects(resolved_project, search)
 
             if not subs:
                 console.print(f"[dim]No subprojects found matching '{search}' in {resolved_project}.[/]")
@@ -289,8 +311,8 @@ def subprojects(project: Optional[str], desc: bool, search: Optional[str]):
                 table.add_column("Description")
 
             for sub in subs:
-                name = sub.get("name") if isinstance(sub, dict) else sub
-                description = sub.get("description", "") if isinstance(sub, dict) and desc else None
+                name = sub.get("name")
+                description = sub.get("description", "") if desc else None
 
                 row = [name]
                 if desc:
@@ -300,21 +322,7 @@ def subprojects(project: Optional[str], desc: bool, search: Optional[str]):
             console.print(table)
             return
 
-        # Use list_subprojects endpoint - requesting non-compact to get full metadata
-        result = client.list_subprojects(resolved_project, compact=False)
-
-        # If the API explicitly returns ok: false, show the error.
-        # Otherwise, assume it's a successful response (either a list or a dict).
-        if isinstance(result, dict) and result.get("ok") is False:
-            raise click.ClickException(result.get("error", "Unknown error"))
-
-        # Check if result is a list (non-compact) or dict
-        if isinstance(result, list):
-            subs = result
-        else:
-            subs = result.get("subprojects") or result.get("subs") or []
-
-        # API now returns session_count and total_minutes directly in non-compact mode
+        subs = client.list_subprojects(resolved_project)
         table = subprojects_table(resolved_project, subs, show_descriptions=desc)
         console.print(table)
 
@@ -366,11 +374,7 @@ def new_project(project: str, subproject: Optional[str], description: Optional[s
             if not subproject:
                 subproject = click.prompt("Subproject name")
 
-            result = client.create_subproject(resolved_parent, subproject, description)
-
-            if result.get("ok") is False:
-                console.print(f"[autumn.err]Error:[/] {result.get('error', 'Unknown error')}")
-                raise click.Abort()
+            client.create_subproject(resolved_parent, subproject, description)
 
             console.print(f"[autumn.ok]Subproject created:[/] [autumn.subproject]{subproject}[/]")
             console.print(f"[autumn.label]Parent:[/] [autumn.project]{resolved_parent}[/]")
@@ -379,7 +383,7 @@ def new_project(project: str, subproject: Optional[str], description: Optional[s
         else:
             # Creating a project
             tag_list = _split_tags(tags) or None
-            result = client.create_project(project, description, context=context, tags=tag_list, **values)
+            client.create_project(project, description, context=context, tags=tag_list, **values)
 
             console.print(f"[autumn.ok]Project created:[/] [autumn.project]{project}[/]")
             if description:
@@ -436,13 +440,8 @@ def mark(project: Optional[str], status: Optional[str], pick: bool):
                 console.print("[autumn.err]Invalid choice.[/]")
                 raise click.Abort()
 
-        result = client.mark_project_status(resolved_project, status)
-
-        if result.get("ok"):
-            console.print(f"[autumn.ok]Project marked:[/] [autumn.project]{resolved_project}[/] → [autumn.label]{status}[/]")
-        else:
-            console.print(f"[autumn.err]Error:[/] {result.get('error', 'Unknown error')}")
-            raise click.Abort()
+        client.mark_project_status(resolved_project, status)
+        console.print(f"[autumn.ok]Project marked:[/] [autumn.project]{resolved_project}[/] → [autumn.label]{status}[/]")
     except APIError as e:
         console.print(f"[autumn.err]Error:[/] {e}")
         raise click.Abort()
@@ -488,14 +487,9 @@ def rename(old_name: Optional[str], new_name: Optional[str], project: Optional[s
             if not new_name:
                 new_name = click.prompt("New subproject name")
 
-            result = client.rename_subproject(resolved_project, old_name, new_name)
-
-            if result.get("ok"):
-                console.print(f"[autumn.ok]Subproject renamed:[/] [autumn.subproject]{old_name}[/] → [autumn.subproject]{new_name}[/]")
-                console.print(f"[autumn.label]Project:[/] [autumn.project]{resolved_project}[/]")
-            else:
-                console.print(f"[autumn.err]Error:[/] {result.get('error', 'Unknown error')}")
-                raise click.Abort()
+            client.rename_subproject(resolved_project, old_name, new_name)
+            console.print(f"[autumn.ok]Subproject renamed:[/] [autumn.subproject]{old_name}[/] → [autumn.subproject]{new_name}[/]")
+            console.print(f"[autumn.label]Project:[/] [autumn.project]{resolved_project}[/]")
         else:
             # Renaming a project
             if pick and not old_name:
@@ -512,13 +506,8 @@ def rename(old_name: Optional[str], new_name: Optional[str], project: Optional[s
 
             resolved_old = resolve_project_name(client, old_name, partial=False)
 
-            result = client.rename_project(resolved_old, new_name)
-
-            if result.get("ok"):
-                console.print(f"[autumn.ok]Project renamed:[/] [autumn.project]{resolved_old}[/] → [autumn.project]{new_name}[/]")
-            else:
-                console.print(f"[autumn.err]Error:[/] {result.get('error', 'Unknown error')}")
-                raise click.Abort()
+            client.rename_project(resolved_old, new_name)
+            console.print(f"[autumn.ok]Project renamed:[/] [autumn.project]{resolved_old}[/] → [autumn.project]{new_name}[/]")
     except APIError as e:
         console.print(f"[autumn.err]Error:[/] {e}")
         raise click.Abort()
@@ -554,13 +543,8 @@ def delete_project(project: Optional[str], yes: bool, pick: bool):
                 console.print("[dim]Cancelled.[/]")
                 return
 
-        result = client.delete_project(resolved_project)
-
-        if result.get("ok"):
-            console.print(f"[autumn.ok]Deleted project:[/] [autumn.project]{resolved_project}[/]")
-        else:
-            console.print(f"[autumn.err]Error:[/] {result.get('error', 'Unknown error')}")
-            raise click.Abort()
+        client.delete_project(resolved_project)
+        console.print(f"[autumn.ok]Deleted project:[/] [autumn.project]{resolved_project}[/]")
     except APIError as e:
         console.print(f"[autumn.err]Error:[/] {e}")
         raise click.Abort()
@@ -606,13 +590,8 @@ def delete_sub(project: Optional[str], subproject: Optional[str], yes: bool, pic
                 console.print("[dim]Cancelled.[/]")
                 return
 
-        result = client.delete_subproject(resolved_project, subproject)
-
-        if result.get("ok"):
-            console.print(f"[autumn.ok]Deleted subproject:[/] [autumn.subproject]{subproject}[/] from [autumn.project]{resolved_project}[/]")
-        else:
-            console.print(f"[autumn.err]Error:[/] {result.get('error', 'Unknown error')}")
-            raise click.Abort()
+        client.delete_subproject(resolved_project, subproject)
+        console.print(f"[autumn.ok]Deleted subproject:[/] [autumn.subproject]{subproject}[/] from [autumn.project]{resolved_project}[/]")
     except APIError as e:
         console.print(f"[autumn.err]Error:[/] {e}")
         raise click.Abort()
@@ -666,13 +645,13 @@ def totals(
             filter_kwargs["context"] = context
         if tag:
             filter_kwargs["tags"] = list(tag)
-        result = client.get_project_totals(
+        totals_resource, entries = client.get_project_totals(
             resolved_project, start_date=start_date, end_date=end_date, **filter_kwargs
         )
 
-        project_name = result.get("project", resolved_project)
-        total_minutes = result.get("total", 0)
-        subs = result.get("subs", [])
+        project_name = resolved_project
+        total_minutes = totals_resource["total_minutes"]
+        subs = subproject_tally_rows(entries)
 
         # Format total time
         hours = int(total_minutes // 60)
@@ -688,7 +667,9 @@ def totals(
         if subs:
             console.print()
             console.print("[autumn.label]Subprojects:[/]")
-            for sub_name, sub_minutes in subs:
+            for sub in subs:
+                sub_name = sub["name"]
+                sub_minutes = float(sub.get("total_minutes") or 0)
                 sub_hours = int(sub_minutes // 60)
                 sub_mins = int(sub_minutes % 60)
                 if sub_hours > 0:
@@ -749,15 +730,14 @@ def _show_project_details(name: Optional[str], pick: bool) -> None:
         result = client.get_project(resolved_name)
 
         # Extract project details
-        project_name = result.get("name") or result.get("project") or resolved_name
+        project_name = result.get("name") or resolved_name
         status = result.get("status", "unknown")
         description = result.get("description", "")
-        total_minutes = result.get("total_time") or result.get("total") or 0
-        session_count = result.get("session_count", 0)
-        avg_session = result.get("avg_session_duration") or result.get("avg_session", 0)
-        context_name = result.get("context") or result.get("context_name")
+        total_minutes = result.get("total_minutes") or 0
+        session_count = result.get("session_count") or 0
+        avg_session = average_session_minutes(total_minutes, session_count)
+        context_name = (result.get("context") or {}).get("name")
         tags = result.get("tags", [])
-        created = result.get("created") or result.get("created_at")
         subprojects_list = result.get("subprojects", [])
 
         # Format total time
@@ -810,14 +790,11 @@ def _show_project_details(name: Optional[str], pick: bool) -> None:
             console.print(f"[autumn.label]Context:[/] {context_name}")
 
         if tags:
-            tag_names = [t.get("name") if isinstance(t, dict) else t for t in tags]
+            tag_names = [t["name"] for t in tags]
             console.print(f"[autumn.label]Tags:[/] {', '.join(tag_names)}")
 
-        if created:
-            console.print(f"[autumn.label]Created:[/] [autumn.time]{created}[/]")
-
         if subprojects_list:
-            sub_names = [(s.get("name", "") + (" (done)" if s.get("completed_at") else "")) if isinstance(s, dict) else s for s in subprojects_list]
+            sub_names = [sub["name"] + (" (done)" if sub.get("completed_at") else "") for sub in subprojects_list]
             console.print(f"[autumn.label]Subprojects:[/] {len(sub_names)}")
             for sub in sub_names[:10]:  # Show first 10
                 console.print(f"  [autumn.subproject]{sub}[/]")
@@ -835,19 +812,6 @@ def _show_project_details(name: Optional[str], pick: bool) -> None:
 def project_show(name: Optional[str], pick: bool) -> None:
     """Show detailed information about a single project."""
     _show_project_details(name, pick)
-
-
-def _grouped_project_items(result: dict) -> list[dict]:
-    """Flatten the grouped project response for metadata edits."""
-    projects = result.get("projects", {})
-    if isinstance(projects, list):
-        return [item for item in projects if isinstance(item, dict)]
-    items: list[dict] = []
-    if isinstance(projects, dict):
-        for group in projects.values():
-            if isinstance(group, list):
-                items.extend(item for item in group if isinstance(item, dict))
-    return items
 
 
 @project_details.command("edit")
@@ -888,8 +852,10 @@ def project_edit(
 
     try:
         client = APIClient()
-        grouped = client.list_projects_grouped()
-        known_projects = _grouped_project_items(grouped)
+        known_projects = sorted(
+            client.list_projects(),
+            key=lambda item: VALID_STATUSES.index(item["status"]),
+        )
         resolved = resolve_project_param(project=name, projects=known_projects, partial=True)
         if resolved.warning:
             console.print(f"[autumn.warn]Warning:[/] {resolved.warning}")
@@ -912,7 +878,7 @@ def project_edit(
             update["tags"] = [tag.strip() for tag in tags.split(",") if tag.strip()]
         elif add_tags or remove_tags:
             current_tags = current.get("tags", []) or []
-            current_names = [tag.get("name") if isinstance(tag, dict) else tag for tag in current_tags]
+            current_names = [tag["name"] for tag in current_tags]
             remove_keys = {tag.strip().casefold() for tag in remove_tags if tag.strip()}
             final_tags = [tag for tag in current_names if tag and tag.casefold() not in remove_keys]
             final_keys = {tag.casefold() for tag in final_tags}
@@ -923,19 +889,19 @@ def project_edit(
                     final_keys.add(clean.casefold())
             update["tags"] = final_tags
 
-        result = client.update_project_metadata(project_name, **update)
+        updated = client.update_project_metadata(project_name, **update)
         clear_cached_projects()
         clear_cached_snapshot()
-        updated = result.get("project", {})
-        shown_name = updated.get("name") or updated.get("p") or project_name
+        shown_name = updated.get("name") or project_name
         console.print(f"[autumn.ok]Project metadata updated:[/] [autumn.project]{shown_name}[/]")
         if "description" in update:
-            console.print(f"[autumn.label]Description:[/] {updated.get('description', updated.get('desc', update['description'])) or '-'}")
+            console.print(f"[autumn.label]Description:[/] {updated.get('description') or '-'}")
         if "context" in update:
-            console.print(f"[autumn.label]Context:[/] {updated.get('context', updated.get('ctx', update['context'])) or '-'}")
+            context_name = (updated.get("context") or {}).get("name")
+            console.print(f"[autumn.label]Context:[/] {context_name or '-'}")
         if "tags" in update:
-            returned_tags = updated.get("tags", update["tags"]) or []
-            returned_names = [tag.get("name") if isinstance(tag, dict) else tag for tag in returned_tags]
+            returned_tags = updated.get("tags") or []
+            returned_names = [tag["name"] for tag in returned_tags]
             console.print(f"[autumn.label]Tags:[/] {', '.join(returned_names) or '-'}")
     except APIError as exc:
         console.print(f"[autumn.err]Error:[/] {exc}")
@@ -1063,14 +1029,9 @@ def merge(project1: Optional[str], project2: Optional[str], into: Optional[str],
                 console.print("[dim]Cancelled.[/]")
                 return
 
-        result = client.merge_projects(resolved_p1, resolved_p2, into)
-
-        message = result.get("message", "Projects merged successfully")
-        console.print(f"[autumn.ok]{message}[/]")
-
-        new_proj = result.get("project", {})
-        if new_proj:
-            console.print(f"[autumn.label]New project:[/] [autumn.project]{new_proj.get('name', into)}[/]")
+        new_proj = client.merge_projects(resolved_p1, resolved_p2, into)
+        console.print(f"[autumn.ok]Successfully merged {resolved_p1} and {resolved_p2} into {into}[/]")
+        console.print(f"[autumn.label]New project:[/] [autumn.project]{new_proj.get('name', into)}[/]")
 
     except APIError as e:
         console.print(f"[autumn.err]Error:[/] {e}")
@@ -1145,10 +1106,8 @@ def merge_subs(project: Optional[str], subproject1: Optional[str], subproject2: 
                 console.print("[dim]Cancelled.[/]")
                 return
 
-        result = client.merge_subprojects(project_id, subproject1, subproject2, into)
-
-        message = result.get("message", "Subprojects merged successfully")
-        console.print(f"[autumn.ok]{message}[/]")
+        client.merge_subprojects(project_id, subproject1, subproject2, into)
+        console.print(f"[autumn.ok]Successfully merged {subproject1} and {subproject2} into {into}[/]")
 
     except APIError as e:
         console.print(f"[autumn.err]Error:[/] {e}")

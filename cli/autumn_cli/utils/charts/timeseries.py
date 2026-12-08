@@ -9,6 +9,7 @@ import seaborn as sns
 import pandas as pd
 import numpy as np
 
+from ..formatters import session_project_name, session_subproject_names
 from .core import generate_color, parse_utc_to_local
 
 
@@ -26,15 +27,15 @@ def render_scatter_chart(
     # Pre-scan to check if we have a single project context
     unique_projects = set()
     for s in sessions:
-        p = s.get("project") or s.get("p", "Unknown")
+        p = session_project_name(s) or "Unknown"
         unique_projects.add(p)
 
     use_subproject = len(unique_projects) == 1 or (title and " - " in title)
 
     for s in sessions:
         # Handle both compact and full formats
-        start_time_str = s.get("start_time") or s.get("start", "")
-        end_time_str = s.get("end_time") or s.get("end", "")
+        start_time_str = s.get("start")
+        end_time_str = s.get("end")
 
         if not start_time_str or not end_time_str:
             continue  # Skip sessions without end time
@@ -48,19 +49,17 @@ def render_scatter_chart(
                 continue
 
             # Calculate duration - prefer provided duration if available, otherwise compute
-            duration_minutes = (
-                s.get("duration_minutes") or s.get("duration") or s.get("dur")
-            )
+            duration_minutes = s.get("duration_minutes") or None
             if duration_minutes is not None:
                 duration_hours = duration_minutes / 60.0
             else:
                 duration_hours = (end_time - start_time).total_seconds() / 3600.0
 
-            project = s.get("project") or s.get("p", "Unknown")
+            project = session_project_name(s) or "Unknown"
 
             # Determine display group (Project or Subproject)
             if use_subproject:
-                subs = s.get("subprojects")
+                subs = session_subproject_names(s)
                 if subs and isinstance(subs, list) and len(subs) > 0:
                     # Pick first subproject to avoid complexity
                     display_group = subs[0]
@@ -145,15 +144,15 @@ def render_line_chart(
     # Pre-scan to check if we have a single project context
     unique_projects = set()
     for s in sessions:
-        p = s.get("project") or s.get("p", "Unknown")
+        p = session_project_name(s) or "Unknown"
         unique_projects.add(p)
 
     use_subproject = len(unique_projects) == 1 or (title and " - " in title)
 
     for s in sessions:
         # Handle both compact and full formats
-        start_time_str = s.get("start_time") or s.get("start", "")
-        end_time_str = s.get("end_time") or s.get("end", "")
+        start_time_str = s.get("start")
+        end_time_str = s.get("end")
 
         if not start_time_str or not end_time_str:
             continue  # Skip sessions without end time
@@ -167,19 +166,17 @@ def render_line_chart(
                 continue
 
             # Calculate duration - prefer provided duration if available, otherwise compute
-            duration_minutes = (
-                s.get("duration_minutes") or s.get("duration") or s.get("dur")
-            )
+            duration_minutes = s.get("duration_minutes") or None
             if duration_minutes is not None:
                 duration_hours = duration_minutes / 60.0
             else:
                 duration_hours = (end_time - start_time).total_seconds() / 3600.0
 
-            project = s.get("project") or s.get("p", "Unknown")
+            project = session_project_name(s) or "Unknown"
 
             # Determine display group (Project or Subproject)
             if use_subproject:
-                subs = s.get("subprojects")
+                subs = session_subproject_names(s)
                 if subs and isinstance(subs, list) and len(subs) > 0:
                     display_group = subs[0]
                 elif subs and isinstance(subs, str):
@@ -276,8 +273,8 @@ def render_calendar_chart(
     # --- 1. Process Data using Pandas ---
     data_list = []
     for s in sessions:
-        start_time_str = s.get("start_time") or s.get("start", "")
-        end_time_str = s.get("end_time") or s.get("end", "")
+        start_time_str = s.get("start")
+        end_time_str = s.get("end")
 
         if not start_time_str or not end_time_str:
             continue
@@ -292,23 +289,21 @@ def render_calendar_chart(
             date_val = pd.Timestamp(start_time.date())
 
             # Calculate duration in hours
-            duration_minutes = (
-                s.get("duration_minutes") or s.get("duration") or s.get("dur")
-            )
+            duration_minutes = s.get("duration_minutes") or None
             if duration_minutes is not None:
                 duration_hours = float(duration_minutes) / 60.0
             else:
                 end_time = parse_utc_to_local(end_time_str)
                 duration_hours = (end_time - start_time).total_seconds() / 3600.0
 
-            project_name = s.get("project") or s.get("p", "Unknown")
+            project_name = session_project_name(s) or "Unknown"
 
             data_list.append(
                 {
                     "date": date_val,
                     "duration": duration_hours,
                     "project": project_name,
-                    "subprojects": s.get("subprojects"),
+                    "subprojects": session_subproject_names(s),
                 }
             )
 
@@ -874,14 +869,14 @@ def render_stacked_area_chart(
     # Pre-scan to check if we have a single project context
     unique_projects = set()
     for s in sessions:
-        p = s.get("project") or s.get("p", "Unknown")
+        p = session_project_name(s) or "Unknown"
         unique_projects.add(p)
 
     use_subproject = len(unique_projects) == 1 or (title and " - " in title)
 
     for s in sessions:
-        start_time_str = s.get("start_time") or s.get("start", "")
-        end_time_str = s.get("end_time") or s.get("end", "")
+        start_time_str = s.get("start")
+        end_time_str = s.get("end")
 
         if not start_time_str or not end_time_str:
             continue
@@ -893,18 +888,16 @@ def render_stacked_area_chart(
             if not start_time or not end_time:
                 continue
 
-            duration_minutes = (
-                s.get("duration_minutes") or s.get("duration") or s.get("dur")
-            )
+            duration_minutes = s.get("duration_minutes") or None
             if duration_minutes is not None:
                 duration_hours = duration_minutes / 60.0
             else:
                 duration_hours = (end_time - start_time).total_seconds() / 3600.0
 
-            project = s.get("project") or s.get("p", "Unknown")
+            project = session_project_name(s) or "Unknown"
 
             if use_subproject:
-                subs = s.get("subprojects")
+                subs = session_subproject_names(s)
                 if subs and isinstance(subs, list) and len(subs) > 0:
                     display_group = subs[0]
                 elif subs and isinstance(subs, str):
@@ -986,8 +979,8 @@ def render_cumulative_chart(
     session_points = []
 
     for s in sessions:
-        start_time_str = s.get("start_time") or s.get("start", "")
-        end_time_str = s.get("end_time") or s.get("end", "")
+        start_time_str = s.get("start")
+        end_time_str = s.get("end")
 
         if not start_time_str or not end_time_str:
             continue
@@ -999,9 +992,7 @@ def render_cumulative_chart(
             if not end_time or not start_time:
                 continue
 
-            duration_minutes = (
-                s.get("duration_minutes") or s.get("duration") or s.get("dur")
-            )
+            duration_minutes = s.get("duration_minutes") or None
             if duration_minutes is not None:
                 duration_hours = duration_minutes / 60.0
             else:

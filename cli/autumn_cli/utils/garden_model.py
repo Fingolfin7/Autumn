@@ -89,12 +89,6 @@ def seed_for_key(key: str) -> int:
     return int.from_bytes(digest[:8], byteorder="big", signed=False)
 
 
-def species_for_key(key: str) -> str:
-    """Choose a stable species without relying on process-randomized hash()."""
-
-    return SPECIES[seed_for_key(key) % len(SPECIES)]
-
-
 def stage_for_seconds(total_seconds: float) -> int:
     """Map recorded time to the five diminishing-return growth stages."""
 

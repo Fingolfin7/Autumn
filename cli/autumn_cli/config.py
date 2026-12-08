@@ -842,11 +842,6 @@ def get_banner_enabled() -> bool:
     return True
 
 
-def set_banner_enabled(value: bool) -> None:
-    """Enable or disable the ASCII art banner."""
-    set_config_value("ui.banner", bool(value))
-
-
 def get_insecure() -> bool:
     """Whether to disable TLS certificate verification for API calls.
 

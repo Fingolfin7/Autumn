@@ -58,7 +58,7 @@ def test_connection_error_wakes_server_then_retries(monkeypatch):
     get = MagicMock(return_value=health)
     monkeypatch.setattr(client._session, "get", get)
 
-    assert client.get_timer_status() == {"ok": True, "active": 0, "sessions": []}
+    assert client.get_timer_status() == []
     assert client._session.request.call_count == 2
     get.assert_called_once_with(
         "https://autumn.example/healthz/", timeout=10, verify=True
@@ -73,7 +73,7 @@ def test_503_wakes_server_then_retries(monkeypatch):
     monkeypatch.setattr(client._session, "request", request)
     monkeypatch.setattr(client._session, "get", MagicMock(return_value=_response(200)))
 
-    assert client.get_timer_status() == {"ok": True, "active": 0, "sessions": []}
+    assert client.get_timer_status() == []
     assert request.call_count == 2
 
 
@@ -98,7 +98,7 @@ def test_track_session_503_wakes_and_resends_uuid_create(monkeypatch):
     )
     wake_server.assert_called_once_with()
     assert request.call_count == 2
-    assert result["session"]["elapsed"] == 30.0
+    assert result["duration_minutes"] == 30.0
     assert (
         request.call_args_list[0].kwargs["json"]["uuid"]
         == request.call_args_list[1].kwargs["json"]["uuid"]
@@ -120,7 +120,7 @@ def test_stop_timer_503_wakes_and_resends(monkeypatch):
     wake_server = MagicMock(return_value=True)
     monkeypatch.setattr(client, "_wake_server", wake_server)
 
-    assert client.stop_timer()["duration"] == 30.0
+    assert client.stop_timer()["duration_minutes"] == 30.0
 
     wake_server.assert_called_once_with()
     assert request.call_count == 2
@@ -243,7 +243,7 @@ def test_start_timer_503_wakes_and_retries_with_same_uuid(monkeypatch):
 
     result = client.start_timer("Work")
 
-    assert result["session"]["id"] == 11
+    assert result["id"] == 11
     assert request.call_count == 2
     assert (
         request.call_args_list[0].kwargs["json"]["uuid"]
@@ -330,3 +330,29 @@ def test_awake_probe_is_cached_across_mutations(monkeypatch):
         "https://autumn.example/healthz/", timeout=5, verify=True
     )
     assert request.call_count == 2
+
+
+def test_client_reuses_injected_session_for_requests_and_health_probes(monkeypatch) -> None:
+    session = MagicMock(spec=requests.Session)
+    response = MagicMock()
+    response.status_code = 200
+    response.content = b"{}"
+    response.json.return_value = {"timers": []}
+    response.raise_for_status.return_value = None
+    session.get.return_value = response
+    session.request.return_value = response
+
+    client = APIClient(
+        api_key="key",
+        base_url="https://autumn.example",
+        session=session,
+    )
+
+    client._ensure_server_awake()
+    client.get_timer_status()
+    client.get_timer_status()
+
+    assert session.request.call_count == 2
+    session.get.assert_called_once_with(
+        "https://autumn.example/healthz/", timeout=5, verify=True
+    )

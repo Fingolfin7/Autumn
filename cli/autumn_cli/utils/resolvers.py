@@ -278,7 +278,7 @@ def resolve_project_name(client, project: str, *, partial: bool = True) -> str:
     """
     from .console import err_console
 
-    projects = client.get_discovery_projects().get("projects", [])
+    projects = client.get_discovery_projects()
     result = resolve_project_param(project=project, projects=projects, partial=partial)
     if result.warning:
         err_console.print(f"[autumn.warn]Warning:[/] {result.warning}")

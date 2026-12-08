@@ -15,7 +15,7 @@ def render_pie_chart(
         return
 
     labels = [item["name"] for item in data]
-    values = [item["total_time"] / 60.0 for item in data]  # Convert minutes to hours
+    values = [item["total_minutes"] / 60.0 for item in data]  # Convert minutes to hours
 
     colors = [generate_color(i, len(data)) for i in range(len(data))]
 
@@ -56,11 +56,11 @@ def render_bar_chart(
         return
 
     # Sort by value for better visualization
-    sorted_data = sorted(data, key=lambda x: x["total_time"])
+    sorted_data = sorted(data, key=lambda x: x["total_minutes"])
 
     labels = [item["name"] for item in sorted_data]
     values = [
-        item["total_time"] / 60.0 for item in sorted_data
+        item["total_minutes"] / 60.0 for item in sorted_data
     ]  # Convert minutes to hours
 
     colors = [generate_color(i, len(sorted_data)) for i in range(len(sorted_data))]
@@ -120,7 +120,7 @@ def render_status_chart(
 
     for item in status_data:
         status = item.get("status") or item.get("name", "unknown")
-        total_time = item.get("total_time", 0) / 60.0  # Convert to hours
+        total_time = item.get("total_minutes", 0) / 60.0  # Convert to hours
         count = item.get("count", 0)
 
         if total_time > 0:
@@ -173,10 +173,10 @@ def render_context_chart(
         return
 
     # Sort by total time
-    sorted_data = sorted(context_data, key=lambda x: x.get("total_time", 0))
+    sorted_data = sorted(context_data, key=lambda x: x.get("total_minutes", 0))
 
     labels = [item.get("name", "Unknown") for item in sorted_data]
-    values = [item.get("total_time", 0) / 60.0 for item in sorted_data]  # Convert to hours
+    values = [item.get("total_minutes", 0) / 60.0 for item in sorted_data]  # Convert to hours
 
     if not any(v > 0 for v in values):
         print("No data with positive time to display.")

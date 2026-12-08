@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any, Optional
 
 import click
@@ -137,15 +138,15 @@ def _resolve_commitment_id(client: APIClient, target: str) -> int:
     target = str(target).strip().lstrip("#")
     if target.isdigit():
         return int(target)
-    items = client.list_commitments(active=None, compact=True).get("commitments", [])
+    items = client.list_commitments()
     # Target names resolve like project names: alias, any case, unique part.
-    names = [{"name": item.get("name")} for item in items if item.get("name")]
+    names = [item["target"] for item in items if _target_name(item)]
     resolved = resolve_project_param(project=target, projects=names, partial=True)
     name = resolved.value if resolved.warning is None else target
     matches = [
         item
         for item in items
-        if str(item.get("name") or "").casefold() == str(name).casefold()
+        if str(_target_name(item) or "").casefold() == str(name).casefold()
     ]
     if not matches:
         raise APIError(
@@ -158,15 +159,77 @@ def _resolve_commitment_id(client: APIClient, target: str) -> int:
     return int(matches[0]["id"])
 
 
-def _resolve_project(client: APIClient, name: str) -> str:
-    return resolve_project_name(client, name)
+def _target_name(item: dict) -> Optional[str]:
+    return (item.get("target") or {}).get("name")
 
 
-def _new_payload(
-    client: APIClient,
+def _progress_percentage(item: dict, period: dict) -> float:
+    if period.get("percentage") is not None:
+        return period["percentage"]
+    target = period.get("target", item.get("target_value", 0))
+    try:
+        return round(float(period.get("accrued", 0)) * 100 / float(target)) if target else 0
+    except (TypeError, ValueError, ZeroDivisionError):
+        return 0
+
+
+def _progress_status(period: dict) -> str:
+    return period.get("status") or ("complete" if period.get("met") else "in-progress")
+
+
+def _period_start(item: dict, period: dict) -> Optional[str]:
+    start = period.get("start")
+    ledger = item.get("ledger_start_at")
+    if start and ledger:
+        try:
+            if datetime.fromisoformat(ledger.replace("Z", "+00:00")) > datetime.fromisoformat(start.replace("Z", "+00:00")):
+                return ledger
+        except (TypeError, ValueError):
+            pass
+    return start or ledger
+
+
+def _print_commitment_json(items: list[dict]) -> None:
+    """Preserve the fields and order published by commitments list --json."""
+    rows = []
+    for item in items:
+        period = item.get("current_period") or {}
+        rows.append({
+            "id": item.get("id"),
+            "agg": item.get("aggregation_type"),
+            "name": _target_name(item),
+            "type": item.get("commitment_type"),
+            "period": item.get("period"),
+            "target": item.get("target_value"),
+            "bal": item.get("balance"),
+            "active": item.get("active"),
+            "prog": {
+                "actual": period.get("accrued", 0),
+                "pct": _progress_percentage(item, period),
+                "status": _progress_status(period),
+            },
+            "pending_revision": item.get("pending_revision"),
+        })
+    console.print_json(data={"ok": True, "count": len(rows), "commitments": rows})
+
+
+def _validate_filter_options(aggregation_type: str, include: tuple, exclude: tuple) -> None:
+    if (include or exclude) and aggregation_type not in {"context", "tag"}:
+        raise click.UsageError(
+            "--include/--exclude currently apply only to context or tag commitments."
+        )
+
+
+def _project_filters(client: APIClient, include: tuple, exclude: tuple, current: dict) -> dict:
+    filters = {key: list(ids) for key, ids in current.items() if isinstance(ids, list)}
+    for key, values in (("include_project_ids", include), ("exclude_project_ids", exclude)):
+        if values:
+            filters[key] = [client.resolve_commitment_target_id("project", name) for name in values]
+    return filters
+
+
+def _option_fields(
     *,
-    aggregation_type: str,
-    target: str,
     target_value: Optional[str],
     commitment_type: str,
     period: Optional[str],
@@ -175,30 +238,9 @@ def _new_payload(
     no_banking: Optional[bool],
     max_balance: Optional[str],
     min_balance: Optional[str],
-    include: tuple[str, ...],
-    exclude: tuple[str, ...],
-    editing: bool = False,
 ) -> dict[str, Any]:
-    """Build a create/patch body from Click option values."""
-    if (include or exclude) and aggregation_type not in {"context", "tag"}:
-        raise click.UsageError(
-            "--include/--exclude currently apply only to context or tag commitments."
-        )
-
+    """Parse Click's scalar options into v2 request fields."""
     data: dict[str, Any] = {}
-    if not editing:
-        data["aggregation_type"] = aggregation_type
-        if aggregation_type == "subproject":
-            project, separator, subproject = target.partition("/")
-            if not separator or not project.strip() or not subproject.strip():
-                raise click.UsageError('A subproject target must be written as "Project/Subproject".')
-            data["project"] = _resolve_project(client, project.strip())
-            data["target"] = subproject.strip()
-        elif aggregation_type == "project":
-            data["target"] = _resolve_project(client, target)
-        else:
-            data["target"] = target
-
     if target_value is not None:
         data["target_value"] = _minutes_or_sessions(
             target_value, commitment_type, "target value"
@@ -219,10 +261,6 @@ def _new_payload(
         data["min_balance"] = _minutes_or_sessions(
             min_balance, commitment_type, "min balance", allow_negative=True
         )
-    if include:
-        data["include_projects"] = list(include)
-    if exclude:
-        data["exclude_projects"] = list(exclude)
     return data
 
 
@@ -241,13 +279,12 @@ def commitments(ctx: click.Context) -> None:
 def commitments_list(include_inactive: bool, json_out: bool, streak: bool) -> None:
     """List commitments and their current progress."""
     try:
-        result = APIClient().list_commitments(
-            active=None if include_inactive else True, streak=streak, compact=True
+        items = APIClient().list_commitments(
+            active=None if include_inactive else True, streak=streak
         )
         if json_out:
-            console.print_json(data=result)
+            _print_commitment_json(items)
             return
-        items = result.get("commitments", [])
         if not items:
             console.print("[autumn.muted]No commitments found.[/]")
             return
@@ -263,22 +300,22 @@ def commitments_list(include_inactive: bool, json_out: bool, streak: bool) -> No
             table.add_column("Streak", justify="right")
 
         for item in items:
-            ctype = item.get("type", "time")
+            ctype = item.get("commitment_type", "time")
             period = item.get("period", "")
-            goal = f"{_amount_text(item.get('target', 0), ctype)}/{PERIOD_LABELS.get(period, period)}"
-            progress = item.get("prog") or {}
-            actual = _amount_text(progress.get("actual", 0), ctype)
-            pct = progress.get("pct", 0)
-            progress_text = f"{actual} ({pct}%) {_status_markup(progress.get('status', ''))}"
-            bal = item.get("bal", 0)
+            goal = f"{_amount_text(item.get('target_value', 0), ctype)}/{PERIOD_LABELS.get(period, period)}"
+            progress = item.get("current_period") or {}
+            actual = _amount_text(progress.get("accrued", 0), ctype)
+            pct = _progress_percentage(item, progress)
+            progress_text = f"{actual} ({pct}%) {_status_markup(_progress_status(progress))}"
+            bal = item.get("balance", 0)
             try:
                 signed = f"{int(bal):+d}"
             except (TypeError, ValueError):
                 signed = str(bal)
             balance = _amount_text(signed, ctype)
             target_text = (
-                f"[autumn.project]{item.get('name', '')}[/] "
-                f"[autumn.muted]({item.get('agg', '')})[/]"
+                f"[autumn.project]{_target_name(item)}[/] "
+                f"[autumn.muted]({item.get('aggregation_type', '')})[/]"
             )
             pending_note = _pending_note(item.get("pending_revision"))
             if pending_note:
@@ -292,10 +329,8 @@ def commitments_list(include_inactive: bool, json_out: bool, streak: bool) -> No
                 "[autumn.ok]yes[/]" if item.get("active") else "[autumn.muted]no[/]",
             ]
             if streak:
-                streak_value = item.get("streak", "-")
-                if isinstance(streak_value, dict):
-                    streak_value = streak_value.get("current", streak_value.get("days", "-"))
-                row.append(str(streak_value))
+                # Keep the existing placeholder in the compact table output.
+                row.append("-")
             table.add_row(*row)
         console.print(table)
     except APIError as exc:
@@ -324,30 +359,31 @@ def commitments_show(commitment: str) -> None:
     try:
         client = APIClient()
         commitment_id = _resolve_commitment_id(client, commitment)
-        result = client.get_commitment(commitment_id)
-        item = result.get("commitment", {})
+        item = client.get_commitment(commitment_id)
         ctype = item.get("commitment_type", "time")
-        progress = item.get("progress", {})
+        progress = item.get("current_period") or {}
         console.print(f"[autumn.title]Commitment #[/] [autumn.id]{item.get('id', commitment_id)}[/]")
-        console.print(f"[autumn.label]Target:[/] [autumn.project]{item.get('target_name', '')}[/] ({item.get('aggregation_type', '')})")
-        console.print(f"[autumn.label]Goal:[/] {_amount_text(item.get('target', 0), ctype)}/{item.get('period', '')}")
-        console.print(f"[autumn.label]Progress:[/] {_amount_text(progress.get('actual', 0), ctype)} / {_amount_text(progress.get('target', item.get('target', 0)), ctype)} ({progress.get('percentage', 0)}%) {_status_markup(progress.get('status', ''))}")
+        console.print(f"[autumn.label]Target:[/] [autumn.project]{_target_name(item)}[/] ({item.get('aggregation_type', '')})")
+        console.print(f"[autumn.label]Goal:[/] {_amount_text(item.get('target_value', 0), ctype)}/{item.get('period', '')}")
+        console.print(f"[autumn.label]Progress:[/] {_amount_text(progress.get('accrued', 0), ctype)} / {_amount_text(progress.get('target', item.get('target_value', 0)), ctype)} ({_progress_percentage(item, progress)}%) {_status_markup(_progress_status(progress))}")
         console.print(f"[autumn.label]Balance:[/] {_amount_text(item.get('balance', 0), ctype)}")
-        console.print(f"[autumn.label]Period window:[/] {progress.get('effective_period_start') or progress.get('period_start', '-')} to {progress.get('period_end', '-')}")
+        console.print(f"[autumn.label]Period window:[/] {_period_start(item, progress)} to {progress.get('end')}")
         console.print(f"[autumn.label]Banking:[/] {'enabled' if item.get('banking_enabled') else 'disabled'}")
         console.print(f"[autumn.label]Active:[/] {'yes' if item.get('active') else 'no'}")
         pending_note = _pending_note(item.get("pending_revision"))
         if pending_note:
             console.print(pending_note)
-        rules = item.get("rules") or []
+        filters = item.get("filters") or {}
         console.print("[autumn.label]Rules:[/]")
-        if rules:
-            for rule in rules:
-                console.print(f"  - {rule}")
+        if any(filters.values()):
+            for key, ids in filters.items():
+                if ids:
+                    kind, _, _ = key.partition("_")
+                    resource = key.removeprefix(f"{kind}_").removesuffix("_ids")
+                    label = f"{kind} {resource}s"
+                    console.print(f"  - {label}: {', '.join(str(value) for value in ids)}")
         else:
             console.print("  [autumn.muted]None[/]")
-        if "streak" in result:
-            console.print(f"[autumn.label]Streak:[/] {result['streak']}")
     except APIError as exc:
         console.print(f"[autumn.err]Error:[/] {exc}")
         raise click.Abort()
@@ -407,9 +443,26 @@ def commitments_new(aggregation_type: str, target: str, goal: Optional[str], **o
     )
     try:
         client = APIClient()
-        data = _new_payload(client, aggregation_type=aggregation_type, target=target, editing=False, **options)
-        result = client.create_commitment(data)
-        item = result.get("commitment", {})
+        include, exclude = options.pop("include"), options.pop("exclude")
+        _validate_filter_options(aggregation_type, include, exclude)
+        project = None
+        if aggregation_type == "subproject":
+            parent, separator, subproject = target.partition("/")
+            if not separator or not parent.strip() or not subproject.strip():
+                raise click.UsageError('A subproject target must be written as "Project/Subproject".')
+            project = resolve_project_name(client, parent.strip())
+            target = subproject.strip()
+        elif aggregation_type == "project":
+            target = resolve_project_name(client, target)
+        data = _option_fields(**options)
+        data["aggregation_type"] = aggregation_type
+        data[f"{aggregation_type}_id"] = client.resolve_commitment_target_id(
+            aggregation_type, target, project
+        )
+        if include or exclude:
+            # Preserve the existing request envelope for these CLI options.
+            data["filters"] = _project_filters(client, include, exclude, {})
+        item = client.create_commitment(data)
         console.print(f"[autumn.ok]Commitment created:[/] #[autumn.id]{item.get('id', '?')}[/]")
     except APIError as exc:
         console.print(f"[autumn.err]Error:[/] {exc}")
@@ -437,23 +490,20 @@ def commitments_edit(commitment: str, **options: Any) -> None:
             and any(options.get(key) is not None for key in ("target_value", "max_balance", "min_balance"))
         ) or options.get("include") or options.get("exclude")
         if needs_existing:
-            existing = client.get_commitment(commitment_id).get("commitment", {})
+            existing = client.get_commitment(commitment_id)
         ctype = requested_ctype or existing.get("commitment_type", "time")
         aggregation_type = existing.get("aggregation_type", "project")
-        data = _new_payload(
-            client,
-            aggregation_type=aggregation_type,
-            target="",
-            commitment_type=ctype,
-            editing=True,
-            **options,
-        )
+        include, exclude = options.pop("include"), options.pop("exclude")
+        _validate_filter_options(aggregation_type, include, exclude)
+        data = _option_fields(commitment_type=ctype, **options)
         if requested_ctype is None:
             data.pop("commitment_type", None)
-        if not data:
+        if not (data or include or exclude):
             raise click.UsageError("Specify at least one field to update.")
-        result = client.update_commitment(commitment_id, data)
-        item = result.get("commitment", {})
+        current = client.get_commitment(commitment_id)
+        if include or exclude:
+            data["filters"] = _project_filters(client, include, exclude, current.get("filters") or {})
+        item = client.update_commitment(commitment_id, data, version=current["version"])
         console.print(f"[autumn.ok]Commitment updated:[/] #[autumn.id]{item.get('id', commitment_id)}[/]")
     except APIError as exc:
         console.print(f"[autumn.err]Error:[/] {exc}")
@@ -514,7 +564,7 @@ def commitments_restart(
         commitment_id = _resolve_commitment_id(client, target)
         current_ctype: Optional[str] = None
         if (commitment_type is None) != (target_value is None):
-            existing = client.get_commitment(commitment_id).get("commitment", {})
+            existing = client.get_commitment(commitment_id)
             current_ctype = existing.get("commitment_type", "time")
         if (
             commitment_type is not None
@@ -535,20 +585,19 @@ def commitments_restart(
         changes = {
             key: value
             for key, value in {
-                "period": period,
-                "commitment_type": commitment_type,
                 "target_value": parsed_target,
+                "commitment_type": commitment_type,
+                "period": period,
                 "start_date": start_date,
                 "timezone": timezone,
             }.items()
             if value is not None
         }
-        result = client.restart_commitment(
+        item = client.restart_commitment(
             commitment_id,
             keep_balance=keep_balance,
             changes=changes or None,
         )
-        item = result.get("commitment", {})
         console.print(
             f"[autumn.ok]Commitment restarted:[/] "
             f"#[autumn.id]{item.get('id', commitment_id)}[/]"
@@ -589,10 +638,9 @@ def commitments_adjust(
     try:
         client = APIClient()
         commitment_id = _resolve_commitment_id(client, target)
-        result = client.adjust_commitment(
+        adjustment = client.adjust_commitment(
             commitment_id, amount=amount, reason=reason
         )
-        adjustment = result.get("adjustment", {})
         console.print(
             f"[autumn.ok]Commitment adjusted.[/] "
             f"[autumn.label]Balance:[/] {_time_text(adjustment.get('balance', 0))}"

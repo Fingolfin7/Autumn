@@ -169,11 +169,11 @@ def test_track_command_accepts_positional_duration(monkeypatch, frozen_now):
 
     class Client:
         def get_discovery_projects(self, **kwargs):
-            return {"projects": PROJECTS}
+            return PROJECTS
 
         def track_session(self, project, start, end, subprojects=None, note=None):
             received.update(project=project, start=start, end=end, note=note)
-            return {"ok": True, "session": {"id": 9, "elapsed": 45}}
+            return {'id': 9, 'duration_minutes': 45}
 
     monkeypatch.setattr(sessions_cmd, "APIClient", Client)
     result = CliRunner().invoke(cli, ["track", "gard", "45m", "-n", "Weeding"])
@@ -200,28 +200,35 @@ class _LogClient:
         return {"contexts": [], "tags": []}
 
     def get_discovery_projects(self, **kwargs):
-        return {"projects": PROJECTS}
+        return PROJECTS
+
+    def related_search_status(self):
+        return "included"
 
     def log_activity(self, **kwargs):
         type(self).calls.append(kwargs)
-        return {
-            "count": 2,
-            "logs": [
-                {
-                    "id": 1, "project": "Garden", "subprojects": [],
-                    "start_time": "2026-10-12T08:00:00+00:00",
-                    "end_time": "2026-10-12T09:00:00+00:00",
-                    "duration_minutes": 60, "note": "planted bulbs", "match": "direct",
-                },
-                {
-                    "id": 2, "project": "Garden", "subprojects": [],
-                    "start_time": "2026-09-01T08:00:00+00:00",
-                    "end_time": "2026-09-01T09:00:00+00:00",
-                    "duration_minutes": 60, "note": "tulips", "match": "related",
-                },
-            ],
-            "related_status": "included",
-        }
+        return [
+            {
+                'id': 1,
+                'project': {'name': 'Garden'},
+                'subproject_allocations': [],
+                'start': '2026-10-12T08:00:00+00:00',
+                'end': '2026-10-12T09:00:00+00:00',
+                'duration_minutes': 60,
+                'note': 'planted bulbs',
+                'match': 'direct',
+            },
+            {
+                'id': 2,
+                'project': {'name': 'Garden'},
+                'subproject_allocations': [],
+                'start': '2026-09-01T08:00:00+00:00',
+                'end': '2026-09-01T09:00:00+00:00',
+                'duration_minutes': 60,
+                'note': 'tulips',
+                'match': 'related',
+            },
+        ]
 
 
 @pytest.fixture
@@ -268,19 +275,19 @@ def test_related_rows_keep_the_server_ranking(monkeypatch):
     class _RankedClient(_LogClient):
         def log_activity(self, **kwargs):
             type(self).calls.append(kwargs)
-            return {
-                "count": len(ranked),
-                "logs": [
-                    {
-                        "id": index, "project": "Gym", "subprojects": [],
-                        "start_time": f"{day}T08:00:00+00:00",
-                        "end_time": f"{day}T09:00:00+00:00",
-                        "duration_minutes": 60, "note": note, "match": "related",
-                    }
-                    for index, (day, note) in enumerate(ranked)
-                ],
-                "related_status": "included",
-            }
+            return [
+                {
+                    'id': index,
+                    'project': {'name': 'Gym'},
+                    'subproject_allocations': [],
+                    'start': f'{day}T08:00:00+00:00',
+                    'end': f'{day}T09:00:00+00:00',
+                    'duration_minutes': 60,
+                    'note': note,
+                    'match': 'related',
+                }
+                for index, (day, note) in enumerate(ranked)
+            ]
 
     _LogClient.calls = []
     monkeypatch.setattr(sessions_cmd, "APIClient", _RankedClient)
@@ -302,9 +309,7 @@ def long_note_client(monkeypatch):
     class _LongNoteClient(_LogClient):
         def log_activity(self, **kwargs):
             result = super().log_activity(**kwargs)
-            result["logs"] = [dict(result["logs"][0], note=_LONG_NOTE.strip())]
-            result["count"] = 1
-            return result
+            return [dict(result[0], note=_LONG_NOTE.strip())]
 
     _LogClient.calls = []
     monkeypatch.setattr(sessions_cmd, "APIClient", _LongNoteClient)
@@ -419,8 +424,8 @@ def test_search_sessions_sends_search_related_and_ordering(client, http):
     assert params["search"] == "bulbs"
     assert params["related"] == "true"
     assert params["ordering"] == "newest"
-    assert result["sessions"][0]["match"] == "related"
-    assert result["related_status"] == "included"
+    assert result[0]["match"] == "related"
+    assert client.related_search_status() == "included"
 
 
 def test_related_is_not_sent_without_search(client, http):

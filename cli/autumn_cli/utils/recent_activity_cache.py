@@ -6,7 +6,8 @@ We keep this separate from the contexts/tags cache because it is derived from lo
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from collections import Counter
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, Optional
 
 from ..config import load_account_cache, save_account_cache, clear_account_cache
@@ -77,3 +78,55 @@ def clear_cached_activity() -> None:
     _mem_snapshot = None
 
     clear_account_cache("activity_cache")
+
+
+def get_recent_activity_snippet(client, *, ttl_seconds: int = 600) -> Dict[str, Any]:
+    """Get recent saved-session activity for greetings and project selection."""
+    snapshot = load_cached_activity(ttl_seconds=ttl_seconds)
+    if snapshot is not None:
+        return snapshot.info
+
+    start_date = (date.today() - timedelta(days=14)).isoformat()
+    sessions = client.search_sessions(start_date=start_date, active=False, limit=50, offset=0)
+    today = date.today().isoformat()
+    last_project = last_end = last_session_minutes = today_project = None
+    project_counts = Counter()
+    session_dates = set()
+    for session in sessions:
+        name = (session.get("project") or {}).get("name")
+        if name:
+            project_counts[name] += 1
+        end = session.get("end")
+        if not end:
+            continue
+        session_dates.add(end.split("T", 1)[0])
+        if last_end is None:
+            last_end = end
+            last_project = name
+            duration = session.get("duration_minutes")
+            try:
+                last_session_minutes = float(duration) if duration is not None else None
+            except (TypeError, ValueError):
+                pass
+        if today_project is None and end.startswith(today):
+            today_project = name
+
+    streak_days = 0
+    day = date.today()
+    while day.isoformat() in session_dates:
+        streak_days += 1
+        day -= timedelta(days=1)
+
+    info = {
+        "last_project": last_project,
+        "last_end": last_end,
+        "last_session_minutes": last_session_minutes,
+        "today_project": today_project,
+        "most_frequent_project": project_counts.most_common(1)[0][0] if project_counts else None,
+        "streak_days": streak_days,
+    }
+    try:
+        save_cached_activity(info)
+    except OSError:
+        pass
+    return info

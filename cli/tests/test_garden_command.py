@@ -59,18 +59,13 @@ class _ReadOnlyGardenClient:
         type(self).calls.append("export_data")
         return self.data
 
-    def list_projects_flat(self, *, compact=True, **kwargs):
-        type(self).calls.append(("list_projects_flat", compact, kwargs))
-        return {
-            "projects": [
-                {"name": "Alpha Project", "id": 101},
-                {"name": "Alpha Planning", "id": 102},
-                {"name": "Dormant Seed", "id": 103},
-            ]
-        }
-
-    def __getattr__(self, name):
-        raise AssertionError(f"garden attempted a non-read API call: {name}")
+    def list_projects(self, **kwargs):
+        type(self).calls.append(("list_projects", kwargs))
+        return [
+            {"name": "Alpha Project", "id": 101},
+            {"name": "Alpha Planning", "id": 102},
+            {"name": "Dormant Seed", "id": 103},
+        ]
 
 
 def _invoke_live(monkeypatch, args: list[str]):
@@ -101,7 +96,7 @@ def test_live_garden_uses_only_export_and_project_metadata_reads(monkeypatch):
     assert result.exit_code == 0, result.output
     assert _ReadOnlyGardenClient.calls[1:] == [
         "export_data",
-        ("list_projects_flat", False, {}),
+        ("list_projects", {}),
     ]
     assert "Alpha Project" in result.output
 
