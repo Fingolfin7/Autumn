@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Autumn CLI is a command-line interface for AutumnWeb, a time-tracking and project management application. It enables users to track work sessions, manage projects, set reminders, and visualize productivity through charts.
 
-- **Python 3.8+** required
+- **Python 3.10+** required (`requires-python` in `cli/pyproject.toml`)
 - Uses **Click** for CLI, **Rich** for terminal output, **requests** for API communication
 
 ## Platform Support
@@ -50,7 +50,7 @@ autumn --help
 cli/
 ├── autumn_cli/
 │   ├── cli.py           # Entry point, Click CLI group, auth commands
-│   ├── api_client.py    # HTTP client for AutumnWeb REST API (~550 lines)
+│   ├── api_client.py    # HTTP client for AutumnWeb REST API
 │   ├── config.py        # YAML config management (~/.autumn/config.yaml)
 │   ├── commands/        # Command implementations
 │   │   ├── timer.py     # start, stop, restart, delete, status
@@ -58,15 +58,14 @@ cli/
 │   │   ├── projects.py  # projects, subprojects, new
 │   │   ├── charts.py    # pie, bar, scatter, calendar, heatmap, wordcloud
 │   │   ├── remind_cmd.py      # Ad-hoc reminder setup
-│   │   └── reminders_cmd.py   # Reminder management
-│   └── utils/           # Utility modules (38 files)
+│   │   ├── reminders_cmd.py   # Reminder management
+│   │   └── reminder_daemon.py # Background reminder processes
+│   └── utils/           # Utility modules
 │       ├── console.py        # Rich console output with custom color tags
 │       ├── datetime_parse.py # Flexible date parsing
 │       ├── duration_parse.py # Duration string parsing
-│       ├── notify.py         # Cross-platform notifications
-│       ├── reminder_daemon.py # Background reminder processes
-│       └── charts.py         # Matplotlib/Seaborn visualization
-├── tests/               # pytest test suite (67 tests)
+│       └── notify.py         # Cross-platform notifications
+├── tests/               # pytest test suite
 ├── AutumnWeb API Docs.md  # Summary of the v2 API the CLI uses
 └── STYLE_GUIDE.md       # CLI output style consistency guide
 ```
