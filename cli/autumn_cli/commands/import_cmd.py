@@ -47,7 +47,8 @@ def import_cmd(
         raise click.ClickException(f"Could not read import file: {error}")
 
     if parsed_data is not None:
-        console.print(f"Importing {len(parsed_data)} projects from {file}...")
+        projects = parsed_data.get("projects", []) if parsed_data.get("format") == 2 else parsed_data
+        console.print(f"Importing {len(projects)} projects from {file}...")
     else:
         console.print(f"Importing compressed export from {file}...")
 
@@ -70,14 +71,15 @@ def import_cmd(
         console.print(f"[autumn.err]Error:[/] {error}")
         raise click.Abort()
 
-    # Keep the existing CLI summary output when the v2 response is flat.
-    summary = result.get("summary", {})
     console.print("[autumn.ok]Import complete.[/]")
-    console.print(f"[autumn.label]Projects created:[/] {summary.get('projects_created', 0)}")
-    console.print(f"[autumn.label]Projects updated:[/] {summary.get('projects_updated', 0)}")
-    console.print(f"[autumn.label]Sessions imported:[/] {summary.get('sessions_imported', 0)}")
+    console.print(f"[autumn.label]Projects created:[/] {result['projects_created']}")
+    console.print(f"[autumn.label]Projects updated:[/] {result['projects_updated']}")
+    console.print(f"[autumn.label]Sessions imported:[/] {result['sessions_imported']}")
+    # Format 2 skips sessions Autumn already has; format 1 skips whole projects.
+    if result["sessions_skipped"]:
+        console.print(f"[autumn.label]Sessions already there:[/] {result['sessions_skipped']}")
 
-    skipped = summary.get("skipped", [])
+    skipped = result.get("skipped", [])
     if skipped:
         console.print("[autumn.warn]Skipped projects:[/]")
         for project in skipped:
