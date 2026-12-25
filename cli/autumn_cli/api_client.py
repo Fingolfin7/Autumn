@@ -1616,8 +1616,7 @@ class APIClient:
     def import_data(
         self,
         *,
-        data: Optional[Dict[str, Any]] = None,
-        data_compressed: Optional[str] = None,
+        data: Dict[str, Any],
         force: bool = False,
         merge: bool = False,
         tolerance: int = 2,
@@ -1626,15 +1625,10 @@ class APIClient:
     ) -> Dict:
         """Import an export payload into the user's projects.
 
-        Exactly one of ``data`` and ``data_compressed`` must be supplied.  The
-        latter is the opaque string returned by a compressed export.
         Format-2 imports are atomic and use session UUIDs. Format-1 imports
         keep their merge and tolerance options on the same endpoint.
         """
-        if (data is None) == (data_compressed is None):
-            raise ValueError("Provide exactly one of data or data_compressed")
-
-        if isinstance(data, dict) and data.get("format") == 2:
+        if data.get("format") == 2:
             return self._request(
                 "POST", "/api/v2/import/", json={"data": data, "force": force}
             )
@@ -1642,15 +1636,12 @@ class APIClient:
         # Heritage format-1 payloads go to the v2 endpoint too (it accepts the
         # legacy merge/tolerance/autumn_import/context options for format 1).
         payload: Dict[str, Any] = {
+            "data": data,
             "force": force,
             "merge": merge,
             "tolerance": tolerance,
             "autumn_import": autumn_import,
         }
-        if data is not None:
-            payload["data"] = data
-        else:
-            payload["data_compressed"] = data_compressed
         if context is not None:
             payload["context"] = context
         return self._request("POST", "/api/v2/import/", json=payload)

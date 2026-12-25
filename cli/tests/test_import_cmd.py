@@ -1,6 +1,8 @@
 """Tests for the import command."""
 
+import base64
 import json
+import zlib
 
 import pytest
 from click.testing import CliRunner
@@ -41,7 +43,6 @@ def test_import_plain_json_posts_data_and_options(monkeypatch, tmp_path):
     assert "Importing 1 projects from" in result.output
     assert _ImportClient.calls == [{
         "data": {"Project A": {"Session History": []}},
-        "data_compressed": None,
         "force": True,
         "merge": False,
         "tolerance": 5,
@@ -50,27 +51,25 @@ def test_import_plain_json_posts_data_and_options(monkeypatch, tmp_path):
     }]
 
 
-def test_import_non_json_posts_compressed_data(monkeypatch, tmp_path):
+def test_import_unpacks_a_compressed_export(monkeypatch, tmp_path):
     _ImportClient.calls = []
     monkeypatch.setattr("autumn_cli.commands.import_cmd.APIClient", _ImportClient)
-    runner = CliRunner()
+    document = {"format": 2, "projects": [{"name": "A", "sessions": []}, {"name": "B", "sessions": []}]}
+    packed = base64.b64encode(zlib.compress(json.dumps(document).encode("utf-8"))).decode("ascii")
+    path = tmp_path / "export.json"
 
-    monkeypatch.chdir(tmp_path)
-    with open("export.txt", "w", encoding="utf-8") as export_file:
-        export_file.write("compressed-export-payload")
-    result = runner.invoke(import_cmd, ["export.txt", "--merge", "--yes"])
-
+    path.write_text(json.dumps({"base64(zip(o))": packed}, indent=2), encoding="utf-8")
+    result = CliRunner().invoke(import_cmd, [str(path), "--yes"])
     assert result.exit_code == 0
-    assert "Importing compressed export" in result.output
-    assert _ImportClient.calls == [{
-        "data": None,
-        "data_compressed": "compressed-export-payload",
-        "force": False,
-        "merge": True,
-        "tolerance": 2,
-        "autumn_import": False,
-        "context": None,
-    }]
+    assert "Importing 2 projects" in result.output
+    assert _ImportClient.calls[0]["data"] == document
+
+    for broken in ('{"base64(zip(o))": "bm90IHppcHBlZA=="}', "not json", "[]"):
+        path.write_text(broken, encoding="utf-8")
+        result = CliRunner().invoke(import_cmd, [str(path), "--yes"])
+        assert result.exit_code == 1
+        assert "Could not read import file" in result.output
+    assert len(_ImportClient.calls) == 1
 
 
 def test_import_rejects_force_and_merge_before_api_call(monkeypatch, tmp_path):
@@ -123,7 +122,6 @@ def test_import_confirmation_can_abort_or_be_skipped(monkeypatch, tmp_path):
     assert confirmed.exit_code == 0
     assert _ImportClient.calls == [{
         "data": {},
-        "data_compressed": None,
         "force": False,
         "merge": False,
         "tolerance": 2,
