@@ -202,7 +202,7 @@ def test_scope_errors_leave_config_and_context_unchanged(accounts, account, comm
 
 def test_scoped_exports_name_files_for_the_selected_account(accounts, monkeypatch):
     def request(client, method, path, params=None):
-        return {"token": client.api_key}
+        return {"format": 2, "projects": [], "token": client.api_key}
 
     monkeypatch.setattr(APIClient, "_request", request)
     runner = CliRunner()
@@ -212,7 +212,7 @@ def test_scoped_exports_name_files_for_the_selected_account(accounts, monkeypatc
 
     for account, token in (("alice", "token-a"), ("bob", "token-b")):
         output, = accounts.parent.glob(f"autumn_export_{account}_*.json")
-        assert json.loads(output.read_bytes()) == {"token": token}
+        assert json.loads(output.read_bytes())["token"] == token
 
 
 def test_concurrent_exports_use_different_saved_tokens(accounts, monkeypatch):

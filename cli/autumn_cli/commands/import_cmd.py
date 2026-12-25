@@ -1,6 +1,7 @@
 """Import command for Autumn CLI."""
 
 import json
+import zlib
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -8,16 +9,18 @@ import click
 
 from ..api_client import APIClient, APIError
 from ..utils.console import console
+from ..utils.zipjson import json_unzip
 
 
-def _read_import_file(path: Path) -> tuple[Optional[Dict[str, Any]], str]:
-    """Read an export file, returning parsed data or the compressed payload."""
-    content = path.read_text(encoding="utf-8")
+def _read_import_file(path: Path) -> Dict[str, Any]:
+    """Read an export file, compressed or not."""
     try:
-        parsed = json.loads(content)
-    except json.JSONDecodeError:
-        return None, content
-    return (parsed, content) if isinstance(parsed, dict) else (None, content)
+        data = json_unzip(json.loads(path.read_text(encoding="utf-8")))
+    except (OSError, TypeError, ValueError, zlib.error) as error:
+        raise click.ClickException(f"Could not read import file: {error}")
+    if not isinstance(data, dict):
+        raise click.ClickException("Could not read import file: it isn't an Autumn export.")
+    return data
 
 
 @click.command(name="import")
@@ -41,16 +44,9 @@ def import_cmd(
     if force and merge:
         raise click.UsageError("--force and --merge cannot be used together.")
 
-    try:
-        parsed_data, compressed_data = _read_import_file(file)
-    except (OSError, UnicodeDecodeError) as error:
-        raise click.ClickException(f"Could not read import file: {error}")
-
-    if parsed_data is not None:
-        projects = parsed_data.get("projects", []) if parsed_data.get("format") == 2 else parsed_data
-        console.print(f"Importing {len(projects)} projects from {file}...")
-    else:
-        console.print(f"Importing compressed export from {file}...")
+    data = _read_import_file(file)
+    projects = data.get("projects", []) if data.get("format") == 2 else data
+    console.print(f"Importing {len(projects)} projects from {file}...")
 
     if not yes and not click.confirm("Continue with import?", default=False):
         console.print("[dim]Cancelled.[/]")
@@ -59,8 +55,7 @@ def import_cmd(
     try:
         client = APIClient()
         result = client.import_data(
-            data=parsed_data,
-            data_compressed=None if parsed_data is not None else compressed_data,
+            data=data,
             force=force,
             merge=merge,
             tolerance=tolerance,

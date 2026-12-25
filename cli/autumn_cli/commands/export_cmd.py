@@ -12,6 +12,7 @@ from ..config import get_active_account_name, get_config_value, using_saved_acco
 from ..utils.cli_options import date_range_options, search_options
 from ..utils.console import err_console
 from ..utils.resolvers import resolve_context_param, resolve_tag_params, resolve_project_name
+from ..utils.zipjson import json_unzip
 
 # Status lines go to stderr so `--stdout` output stays pure JSON.
 console = err_console
@@ -28,43 +29,11 @@ def _format_file_size(size_bytes: int) -> str:
 
 
 def _count_items(data: dict) -> tuple[int, int]:
-    """Count sessions and projects in export data, handling various response formats."""
-    sessions_count = 0
-    projects_count = 0
-
-    # Format 1: Top-level keys are project names (Autumn export format)
-    # Each project has 'Session History' or 'Sessions' containing session list
-    if data and isinstance(data, dict):
-        first_key = next(iter(data.keys()), None)
-        first_val = data.get(first_key) if first_key else None
-
-        if isinstance(first_val, dict) and any(k in first_val for k in ("Session History", "Sessions", "Start Date")):
-            # This is the Autumn export format: {project_name: {Session History: [...]}}
-            projects_count = len(data)
-            for proj_data in data.values():
-                if isinstance(proj_data, dict):
-                    for session_key in ("Session History", "Sessions"):
-                        if session_key in proj_data:
-                            sessions = proj_data[session_key]
-                            if isinstance(sessions, list):
-                                sessions_count += len(sessions)
-                            elif isinstance(sessions, dict):
-                                sessions_count += len(sessions)
-                            break
-            return sessions_count, projects_count
-
-    # Format 2: Standard API format with sessions/projects arrays
-    for key in ("sessions", "session_data", "data"):
-        if key in data and isinstance(data[key], list):
-            sessions_count = len(data[key])
-            break
-
-    for key in ("projects", "project_data"):
-        if key in data and isinstance(data[key], list):
-            projects_count = len(data[key])
-            break
-
-    return sessions_count, projects_count
+    """Count the sessions and projects in an export of either format."""
+    data = json_unzip(data)
+    projects = data["projects"] if data.get("format") == 2 else data.values()
+    key = "sessions" if data.get("format") == 2 else "Session History"
+    return sum(len(project[key]) for project in projects), len(projects)
 
 
 def _get_default_export_dir() -> Path:
@@ -237,10 +206,9 @@ def export(
             console.print(f"[autumn.label]Size:[/] {_format_file_size(file_size)}")
 
             # Show summary
-            if isinstance(result, dict):
-                sessions_count, projects_count = _count_items(result)
-                console.print(f"[autumn.label]Sessions:[/] {sessions_count}")
-                console.print(f"[autumn.label]Projects:[/] {projects_count}")
+            sessions_count, projects_count = _count_items(result)
+            console.print(f"[autumn.label]Sessions:[/] {sessions_count}")
+            console.print(f"[autumn.label]Projects:[/] {projects_count}")
 
     except APIError as e:
         console.print(f"[autumn.err]Error:[/] {e}")
