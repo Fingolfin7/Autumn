@@ -30,7 +30,7 @@ from .config import (
 from .api_client import APIClient, APIError
 from .errors import AutumnError
 from .commands.timer import here, start, stop, restart, discard, status as timer_status
-from .commands.sessions import last, log, track, edit_session, delete_session
+from .commands.sessions import last, log, track, edit_session, delete_session, media
 from .commands.projects import projects_list, new_project, subprojects, mark, rename, delete_project, delete_sub, totals, project_details, merge, merge_subs
 from .commands.commitments import commitments
 from .commands.charts import chart
@@ -516,6 +516,7 @@ cli.add_command(note, name="note")
 cli.add_command(log, name="log")
 cli.add_command(last, name="last")
 cli.add_command(track, name="track")
+cli.add_command(media)
 cli.add_command(edit_session, name="edit")
 cli.add_command(delete_session, name="delete-session")
 

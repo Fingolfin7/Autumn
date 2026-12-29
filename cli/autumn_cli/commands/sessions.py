@@ -32,6 +32,26 @@ from ..utils.periods import normalize_period, parse_date_arg
 from ..utils.splits import parse_split, resolve_split_selection
 
 
+@click.command()
+@click.argument("session_id", type=click.IntRange(min=1))
+@click.option("--play", is_flag=True, help="Open the audio clip in your signed-in browser.")
+@click.option("--index", type=click.IntRange(min=1), default=1, help="Image or clip number, starting at 1.")
+def media(session_id, play, index):
+    """Open a session image (or --play audio) in the browser."""
+    import webbrowser
+    try:
+        client = APIClient()
+        session = client.get_session(session_id)
+    except APIError as exc:
+        raise click.ClickException(str(exc)) from exc
+    items = [item for item in session.get("media", []) if bool(item["duration_ms"]) == play]
+    if index > len(items):
+        raise click.ClickException("No matching attachment. Check the session and index.")
+    url = f"{client.base_url}/api/v2/session-media/{int(items[index - 1]['id'])}/file/"
+    if not webbrowser.open(url):
+        click.echo(url)
+
+
 def _format_session_id_line(session_id: Optional[int]) -> str:
     if session_id is None:
         return "Session ID: [autumn.muted]unknown[/]"
