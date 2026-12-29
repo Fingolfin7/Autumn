@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import zlib
 from datetime import date, datetime
 from pathlib import Path
 
@@ -12,6 +13,7 @@ import click
 from rich.console import Console
 
 from ..api_client import APIClient, APIError
+from ..utils.zipjson import json_unzip
 
 
 def _parse_day(ctx, param, value):
@@ -39,7 +41,7 @@ def _parse_day(ctx, param, value):
 @click.option("--ascii", "ascii_only", is_flag=True, help="Use ASCII characters for the illustration.")
 @click.option("--color/--no-color", default=None, help="Force or disable colour; by default follow the terminal and NO_COLOR.")
 @click.option("--save", type=click.Path(path_type=Path, dir_okay=False), metavar="PATH", help="Also save this view as .svg, .html, or .txt.")
-@click.option("--from-file", "source", type=click.Path(exists=True, dir_okay=False, path_type=Path), metavar="EXPORT.json", help="Use a format-2 export offline instead of fetching live history.")
+@click.option("--from-file", "source", type=click.Path(exists=True, dir_okay=False, path_type=Path), metavar="EXPORT", help="View a plain or compressed format-2 export offline.")
 def garden(project, at, show_all, limit, page, season, hemisphere, species, width,
            ascii_only, color, save, source):
     """Visit a colourful woodland grown from your project history.
@@ -78,6 +80,10 @@ def garden(project, at, show_all, limit, page, season, hemisphere, species, widt
         if source:
             with source.open(encoding="utf-8-sig") as stream:
                 data = json.load(stream)
+            try:
+                data = json_unzip(data)
+            except (TypeError, ValueError, zlib.error):
+                raise click.ClickException("Invalid compressed Autumn export.") from None
         else:
             client = APIClient()
             data = client.export_data()

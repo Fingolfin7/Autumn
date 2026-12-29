@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import base64
 import json
+import zlib
 from datetime import date, timedelta
 
 import pytest
@@ -8,6 +10,7 @@ from click.testing import CliRunner
 from rich.cells import cell_len
 
 from autumn_cli.cli import cli
+from autumn_cli.utils.zipjson import ZIPJSON_KEY
 
 
 def _session(
@@ -158,24 +161,54 @@ def test_project_partial_match_is_ambiguous_but_exact_match_focuses(monkeypatch)
     assert "Alpha Planning" not in exact.output
 
 
-def test_from_file_is_offline_and_does_not_construct_client(tmp_path, monkeypatch):
-    source = tmp_path / "garden-export.json"
-    source.write_text(
-        json.dumps(_export(_project("Offline", sessions=[_session()])),
-                   ensure_ascii=False),
-        encoding="utf-8",
-    )
-
+@pytest.fixture
+def offline_garden(tmp_path, monkeypatch):
     def fail_constructor(*unused_args, **unused_kwargs):
         raise AssertionError("--from-file must not construct APIClient")
 
     monkeypatch.setattr("autumn_cli.commands.garden.APIClient", fail_constructor)
-    result = CliRunner().invoke(
-        cli, ["garden", "--from-file", str(source), "--no-color"]
-    )
 
-    assert result.exit_code == 0, result.output
-    assert "Offline" in result.output
+    def invoke(document):
+        source = tmp_path / "garden-export.json"
+        source.write_text(json.dumps(document, ensure_ascii=False), encoding="utf-8-sig")
+        return CliRunner().invoke(
+            cli, ["garden", "--from-file", str(source), "--no-color", "--width", "80"]
+        )
+
+    return invoke
+
+
+def _compressed(payload: bytes) -> str:
+    return base64.b64encode(zlib.compress(payload)).decode("ascii")
+
+
+def test_from_file_renders_plain_and_compressed_exports_identically(offline_garden):
+    document = _export(_project("Offline \x1b[31mBirch", sessions=[_session()]))
+    plain = offline_garden(document)
+    compressed = offline_garden({ZIPJSON_KEY: _compressed(json.dumps(document).encode())})
+
+    assert plain.exit_code == compressed.exit_code == 0
+    assert "Offline Birch" in plain.output
+    assert "\x1b" not in plain.output
+    assert compressed.output == plain.output
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [None, "bad!", "bm90IHppcHBlZA==", _compressed(b"not JSON")],
+)
+def test_from_file_reports_malformed_compressed_exports(offline_garden, payload):
+    result = offline_garden({ZIPJSON_KEY: payload})
+
+    assert result.exit_code == 1
+    assert result.output == "Error: Invalid compressed Autumn export.\n"
+
+
+def test_from_file_checks_format_after_decompression(offline_garden):
+    result = offline_garden({ZIPJSON_KEY: _compressed(b'{"format": 1, "projects": []}')})
+
+    assert result.exit_code == 1
+    assert "Unsupported Autumn export format; expected format 2" in result.output
 
 
 def test_no_color_and_no_color_environment_strip_control_sequences_and_markup(monkeypatch):

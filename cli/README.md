@@ -231,8 +231,9 @@ The garden needs only the base CLI installation: no AI, plotting extras, or
 new dependencies. It reads the saved export and project identities, never
 updates Autumn history or project metadata, and uses stable project IDs so a
 rename keeps the same plant. For offline viewing, use
-`autumn garden --from-file export.json`. Format-2 exports omit project IDs, so
-offline species are determined by names and can differ from the live view.
+`autumn garden --from-file export.json` with a plain or compressed format-2
+export. Format-2 exports omit project IDs, so offline species are determined
+by names and can differ from the live view.
 
 Growth uses five stages: seed (no positive saved time), seedling (under two
 hours), sapling (two hours), established (ten hours), and mature (forty hours).
