@@ -163,6 +163,17 @@ def _append_session(
         f"{subs_bracket}"
     )
 
+    attachments = s.get("media") or []
+    images = sum(not item.get("duration_ms") for item in attachments)
+    labels = [f"{images} image{'s' if images != 1 else ''}"] if images else []
+    for item in attachments:
+        if item.get("duration_ms"):
+            seconds = (item["duration_ms"] + 999) // 1000
+            status = "transcribed" if item.get("transcribed") else "audio only"
+            labels.append(f"{seconds // 60}:{seconds % 60:02} {status}")
+    if labels:
+        base += " [autumn.muted]" + " · ".join(labels) + "[/]"
+
     if not note_raw:
         items.append(base)
         return

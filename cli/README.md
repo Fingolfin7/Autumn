@@ -351,3 +351,9 @@ Omit `--on` for a daily backup. Times use the computer's local clock. Run `set` 
 Each run saves a separate timestamped ZIP. A one-shot backup prints the saved path and exits nonzero on failure. The spinner appears in interactive terminals.
 
 The ZIP can be restored into a fresh installation with [AutumnWeb's recovery command](https://github.com/Fingolfin7/AutumnWeb#recover-after-database-loss).
+
+### Session attachments
+
+`autumn log --ids` shows image counts, clip durations and whether a transcript was added. Search transcripts as ordinary notes with `autumn log -q "phrase"`. Listing sessions transfers metadata only.
+
+Open an image with `autumn media 123`, or play audio with `autumn media 123 --play`. Add `--index 2` for the second file of that kind. The browser must already be signed in to the same Autumn account. The CLI never passes its API key to the browser. Use the web editor to upload, caption, transcribe or remove media.
