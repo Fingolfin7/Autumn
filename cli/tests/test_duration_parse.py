@@ -19,13 +19,23 @@ from autumn_cli.utils.duration_parse import parse_duration_to_seconds
         ("2h5m10s", 2 * 3600 + 5 * 60 + 10),
         ("1w2d", 7 * 86400 + 2 * 86400),
         ("1h 30m", 5400),
+        ("1h,30m", 5400),
+        ("1 hour, 30 minutes", 5400),
+        (" 1 HR , 30 MIN ", 5400),
     ],
 )
 def test_parse_duration_to_seconds(raw: str, expected: int):
     assert parse_duration_to_seconds(raw) == expected
 
 
-@pytest.mark.parametrize("raw", ["", "   ", "abc", "1x", "1h30", "-5m"])
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "", "   ", "abc", "1x", "1h30", "-5m",
+        "1.5h", "1,5h", "1 5m", "1h 3 0m", "1h,3,0m",
+        "1,h", "1 h r", ",1h", "1h,", "1h,,30m",
+    ],
+)
 def test_parse_duration_rejects_invalid(raw: str):
     with pytest.raises(ValueError):
         parse_duration_to_seconds(raw)

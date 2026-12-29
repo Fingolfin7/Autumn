@@ -164,6 +164,19 @@ def test_track_window_errors(frozen_now, start, end, seconds, message):
         sessions_cmd._resolve_track_window(start, end, seconds)
 
 
+@pytest.mark.parametrize("duration", ["1,5h", "1 5m"])
+def test_track_rejects_split_digits_before_creating_client(monkeypatch, duration):
+    client = MagicMock()
+    monkeypatch.setattr(sessions_cmd, "APIClient", client)
+    monkeypatch.setattr("autumn_cli.utils.reminders_registry.check_reminders_health", lambda: [])
+
+    result = CliRunner().invoke(cli, ["track", "Garden", duration])
+
+    client.assert_not_called()
+    assert result.exit_code == 2, result.output
+    assert "Invalid duration" in result.output
+
+
 def test_track_command_accepts_positional_duration(monkeypatch, frozen_now):
     received = {}
 
