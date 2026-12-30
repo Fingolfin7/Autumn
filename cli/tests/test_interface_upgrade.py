@@ -82,6 +82,27 @@ def test_yesterday_period_is_a_single_day():
 
 
 @pytest.mark.parametrize(
+    ("period", "expected_start", "expected_days"),
+    [
+        ("today", "2026-01-07", 1),
+        ("day", "2026-01-07", 1),
+        ("week", "2026-01-01", 7),
+        ("7d", "2026-01-01", 7),
+        ("fortnight", "2025-12-25", 14),
+        ("14d", "2025-12-25", 14),
+        ("month", "2025-12-09", 30),
+        ("30d", "2025-12-09", 30),
+        ("lunar cycle", "2025-12-09", 30),
+    ],
+)
+def test_rolling_periods_span_exact_inclusive_day_count(period, expected_start, expected_days):
+    start, end = period_to_dates(period, today=_dt.date(2026, 1, 7))
+    assert start == expected_start
+    assert end == "2026-01-07"
+    assert (_dt.date.fromisoformat(end) - _dt.date.fromisoformat(start)).days + 1 == expected_days
+
+
+@pytest.mark.parametrize(
     ("raw", "expected"),
     [
         ("2026-01-05", "2026-01-05"),
