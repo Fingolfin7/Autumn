@@ -70,29 +70,31 @@ def normalize_period(period: Optional[str]) -> Optional[str]:
     return p if p in PERIODS else None
 
 
-def period_to_dates(period: Optional[str]) -> Tuple[Optional[str], Optional[str]]:
+def period_to_dates(
+    period: Optional[str], *, today: Optional[date] = None
+) -> Tuple[Optional[str], Optional[str]]:
     p = normalize_period(period)
     if not p or p == "all":
         return None, None
 
-    today = date.today()
-    end = today.strftime("%Y-%m-%d")
+    base = today or date.today()
+    end = base.strftime("%Y-%m-%d")
 
     if p in ("day", "today"):
         start = end
     elif p == "yesterday":
-        start = end = (today - timedelta(days=1)).strftime("%Y-%m-%d")
+        start = end = (base - timedelta(days=1)).strftime("%Y-%m-%d")
     elif p == "week":
-        start = (today - timedelta(days=7)).strftime("%Y-%m-%d")
+        start = (base - timedelta(days=6)).strftime("%Y-%m-%d")
     elif p == "fortnight":
-        start = (today - timedelta(days=14)).strftime("%Y-%m-%d")
+        start = (base - timedelta(days=13)).strftime("%Y-%m-%d")
     elif p in ("month", "lunar cycle"):
-        start = (today - timedelta(days=30)).strftime("%Y-%m-%d")
+        start = (base - timedelta(days=29)).strftime("%Y-%m-%d")
     elif p == "quarter":
-        quarter_start_month = ((today.month - 1) // 3) * 3 + 1
-        start = today.replace(month=quarter_start_month, day=1).strftime("%Y-%m-%d")
+        quarter_start_month = ((base.month - 1) // 3) * 3 + 1
+        start = base.replace(month=quarter_start_month, day=1).strftime("%Y-%m-%d")
     else:  # year
-        start = today.replace(month=1, day=1).strftime("%Y-%m-%d")
+        start = base.replace(month=1, day=1).strftime("%Y-%m-%d")
 
     return start, end
 
