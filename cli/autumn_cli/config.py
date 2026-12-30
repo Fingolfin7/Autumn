@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Optional, Any
 
 from .errors import ConfigError
+from .utils.shared_file import replace_file, shared_opener
 
 
 CONFIG_DIR = Path.home() / ".autumn"
@@ -110,7 +111,7 @@ def _write_config_file(config: dict) -> None:
                 Dumper=_YAML_DUMPER,
                 default_flow_style=False,
             )
-        os.replace(temporary_path, CONFIG_FILE)
+        replace_file(temporary_path, CONFIG_FILE)
         # A direct save may contain legacy fields which load_config still needs
         # to migrate. Invalidate here; load_config will repopulate the cache
         # after applying those semantics.
@@ -145,7 +146,7 @@ def load_config(*, persist_migration: bool = True) -> dict:
         if cached is not None:
             return cached
 
-        with open(path, "r", encoding="utf-8") as f:
+        with open(path, "r", encoding="utf-8", opener=shared_opener) as f:
             data = yaml.load(f, Loader=_YAML_LOADER) or {}
             # If config is corrupted (e.g. YAML root is a list), repair by resetting.
             if not isinstance(data, dict):
