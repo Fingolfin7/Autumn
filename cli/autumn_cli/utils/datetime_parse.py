@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 from typing import Optional
 
 from dateutil.relativedelta import relativedelta, MO, TU, WE, TH, FR, SA, SU
@@ -119,6 +119,15 @@ def _offset_to_delta(sign: str, amount_s: str, unit: str) -> timedelta:
     return delta if sign == "+" else -delta
 
 
+def _parse_clock(value: str) -> Optional[time]:
+    for fmt in ("%H:%M:%S", "%H:%M", "%I:%M%p", "%I%p", "%I:%M %p", "%I %p"):
+        try:
+            return datetime.strptime(value, fmt).time()
+        except ValueError:
+            continue
+    return None
+
+
 def _parse_base(base_str: str, *, now: datetime) -> datetime:
     lower = base_str.strip().lower()
 
@@ -142,24 +151,10 @@ def _parse_base(base_str: str, *, now: datetime) -> datetime:
     day_offsets = {"today": 0, "yesterday": -1, "tomorrow": 1}
     day_word, _, time_part = lower.partition(" ")
     if day_word in day_offsets and time_part.strip():
-        time_part = time_part.replace(" ", "")
-        dt = now + timedelta(days=day_offsets[day_word])
-        # Use same time-only formats
-        time_only_formats = ["%H:%M:%S", "%H:%M", "%I:%M%p", "%I%p"]
-        parsed_time = None
-        for fmt in time_only_formats:
-            try:
-                parsed_time = datetime.strptime(time_part, fmt).time()
-                break
-            except ValueError:
-                continue
+        parsed_time = _parse_clock(time_part.strip())
         if parsed_time:
-            return dt.replace(
-                hour=parsed_time.hour,
-                minute=parsed_time.minute,
-                second=parsed_time.second,
-                microsecond=0,
-            )
+            dt = now + timedelta(days=day_offsets[day_word])
+            return datetime.combine(dt.date(), parsed_time)
 
     # Weekday handling
 
@@ -222,31 +217,9 @@ def _parse_base(base_str: str, *, now: datetime) -> datetime:
         else:
             dt = now + relativedelta(weekday=target_weekday(+1))
 
-        # Now parse the time_part and apply it to dt
-        # We can try to parse it as a time-only format
-        time_only_formats = [
-            "%H:%M:%S",
-            "%H:%M",
-            "%I:%M%p",
-            "%I%p",
-        ]
-        parsed_time = None
-        for fmt in time_only_formats:
-            try:
-                parsed_time = datetime.strptime(time_part, fmt).time()
-                break
-            except ValueError:
-                continue
-
+        parsed_time = _parse_clock(time_part)
         if parsed_time:
-            dt = dt.replace(
-                hour=parsed_time.hour,
-                minute=parsed_time.minute,
-                second=parsed_time.second,
-                microsecond=0,
-            )
-            # If we didn't use "next" and the time is already passed today, move to next week?
-            # Actually, "thursday 10am" said on Thursday 11am usually means NEXT Thursday.
+            dt = datetime.combine(dt.date(), parsed_time)
             if not is_next and dt < now:
                 dt += relativedelta(weeks=1)
             return dt
@@ -265,25 +238,12 @@ def _parse_base(base_str: str, *, now: datetime) -> datetime:
         dt = None
 
     # Try time-only formats (implies today or tomorrow)
-    time_only_formats = [
-        "%H:%M:%S",
-        "%H:%M",
-        "%I:%M%p",  # 5:30PM
-        "%I%p",  # 5PM
-    ]
-    for fmt in time_only_formats:
-        try:
-            t = datetime.strptime(base_str, fmt).time()
-            # Combine with today
-            dt = now.replace(
-                hour=t.hour, minute=t.minute, second=t.second, microsecond=0
-            )
-            # If in the past, move to tomorrow
-            if dt < now:
-                dt += timedelta(days=1)
-            return dt
-        except ValueError:
-            continue
+    parsed_time = _parse_clock(base_str)
+    if parsed_time:
+        dt = datetime.combine(now.date(), parsed_time)
+        if dt < now:
+            dt += timedelta(days=1)
+        return dt
 
     if dt is None:
         formats = [

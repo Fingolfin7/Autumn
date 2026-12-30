@@ -53,3 +53,14 @@ def test_format_duration_minutes_includes_seconds_long():
     # Code: if hours > 0: return f"{hours:02d}h {mins:02d}m"
     # It drops seconds.
     assert format_duration_minutes(minutes) == "01h 02m"
+
+
+@pytest.mark.parametrize("minutes, expected", [
+    (-5, "-05m 00s"),
+    (-0.5, "-00m 30s"),
+    (-62, "-01h 02m"),
+    (-1500, "-01d 01h"),
+    (1500, "01d 01h"),
+])
+def test_signed_duration(minutes, expected):
+    assert format_duration_minutes(minutes) == expected

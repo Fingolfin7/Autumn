@@ -43,3 +43,25 @@ def test_parse_rejects_empty(raw: str):
     with pytest.raises(ValueError):
         parse_user_datetime(raw)
 
+
+
+@pytest.mark.parametrize("raw, day, hour, minute", [
+    ("today 2:30 pm", 15, 14, 30),
+    ("thursday 2:30 pm", 15, 14, 30),
+    ("thu 9 am", 22, 9, 0),
+    ("next Thursday 2:30 PM", 22, 14, 30),
+    ("2:30 pm", 15, 14, 30),
+    ("12 am", 16, 0, 0),
+    ("12:00 PM", 15, 12, 0),
+    ("thu 2:30pm", 15, 14, 30),
+    ("14:30", 15, 14, 30),
+])
+def test_clock_time_rollover(raw, day, hour, minute):
+    now = _dt.datetime(2026, 1, 15, 10)
+    assert parse_user_datetime(raw, now=now).dt == _dt.datetime(2026, 1, day, hour, minute)
+
+
+@pytest.mark.parametrize("raw", ["2:3 0 pm", "thu 13 pm", "next thu 2:30 p m", "today 1 2 pm"])
+def test_invalid_clock_time(raw):
+    with pytest.raises(ValueError):
+        parse_user_datetime(raw)

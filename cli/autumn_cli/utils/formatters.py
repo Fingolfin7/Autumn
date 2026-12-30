@@ -46,6 +46,8 @@ def format_duration_minutes(minutes: float) -> str:
     except (ValueError, TypeError):
         td = timedelta(minutes=0)
 
+    sign = "-" if td <= -timedelta(seconds=1) else ""
+    td = abs(td)
     days = td.days
     seconds = td.seconds
     hours, rem = divmod(seconds, 3600)
@@ -64,12 +66,12 @@ def format_duration_minutes(minutes: float) -> str:
         #     parts.append(f"{secs} second{plural_form(secs)}")
 
         # return " ".join(parts)
-        return f"{days:02d}d {hours:02d}h"
+        return f"{sign}{days:02d}d {hours:02d}h"
 
     # Otherwise use compact format
     if hours > 0:
-        return f"{hours:02d}h {mins:02d}m"
-    return f"{mins:02d}m {secs:02d}s"
+        return f"{sign}{hours:02d}h {mins:02d}m"
+    return f"{sign}{mins:02d}m {secs:02d}s"
 
 
 def format_datetime(iso_string: str) -> str:
